@@ -1,0 +1,146 @@
+/// Which end of the stack the next paste comes from.
+public enum StackOrder: String, Codable, CaseIterable, Sendable {
+    /// A queue: the earliest copy is pasted first.
+    case oldestFirst
+    /// A stack: the latest copy is pasted first.
+    case newestFirst
+
+    public var label: String {
+        switch self {
+        case .oldestFirst: "Oldest first"
+        case .newestFirst: "Newest first"
+        }
+    }
+}
+
+/// Stack mode as a pure state machine: no clocks and no I/O. The app feeds it inputs and carries out its outputs.
+/// The whole value is saved on every change, so a stack survives quitting.
+///
+/// The pasteboard always holds the next item. Entries are history item ids in copy order; the same id can
+/// appear twice when the same thing is copied twice.
+public struct StackMachine: Codable, Hashable, Sendable {
+    public enum Input: Hashable, Sendable {
+        case start
+        case end
+        /// A copy was recorded as this history item.
+        case copied(Int64)
+        /// A ⌘V was seen in another app (and it has had time to read the pasteboard).
+        case pasteSeen
+        /// An item was pasted from the history panel. Its ⌘V is ours and must be sent as this, not as `pasteSeen`.
+        case historyPasted
+        case setOrder(StackOrder)
+        /// The item was deleted from the history: every entry of it goes.
+        case remove(Int64)
+        /// One row of the stack was removed.
+        case removeEntry(at: Int)
+    }
+
+    public enum Output: Hashable, Sendable {
+        /// Put this history item on the pasteboard.
+        case load(Int64)
+        /// Items left to paste.
+        case showCount(Int)
+        case ended
+    }
+
+    public private(set) var isOn = false
+    public private(set) var order: StackOrder
+    public private(set) var entries: [Int64] = []
+    public private(set) var lastPasted: Int64?
+    /// The setting "End the stack when it is empty".
+    public var endsWhenEmpty: Bool
+
+    public init(order: StackOrder = .oldestFirst, endsWhenEmpty: Bool = true) {
+        self.order = order
+        self.endsWhenEmpty = endsWhenEmpty
+    }
+
+    /// The item the next ⌘V pastes.
+    public var next: Int64? {
+        order == .oldestFirst ? entries.first : entries.last
+    }
+
+    /// When the entry at this index is pasted: 1 is next. Rows stay in copy order and show this.
+    public func turn(ofEntryAt index: Int) -> Int? {
+        guard entries.indices.contains(index) else { return nil }
+        return order == .oldestFirst ? index + 1 : entries.count - index
+    }
+
+    /// At launch, for a stack that was on when the app quit: put the next item back on the pasteboard.
+    public func resume() -> [Output] {
+        guard isOn else { return [] }
+        return (next.map { [.load($0)] } ?? []) + [.showCount(entries.count)]
+    }
+
+    public mutating func handle(_ input: Input) -> [Output] {
+        switch input {
+        case .start:
+            guard !isOn else { return [] }
+            isOn = true
+            entries = []
+            lastPasted = nil
+            return [.showCount(0)]
+
+        case .end:
+            guard isOn else { return [] }
+            // The pasteboard is left with the last thing pasted, or else the latest copy.
+            let keep = lastPasted ?? entries.last
+            reset()
+            return (keep.map { [.load($0)] } ?? []) + [.ended]
+
+        case .copied(let id):
+            guard isOn else { return [] }
+            entries.append(id)
+            // The copy is on the pasteboard; when it is not next, the next one goes back.
+            let restore: [Output] = order == .oldestFirst && entries.count > 1 ? [.load(entries[0])] : []
+            return restore + [.showCount(entries.count)]
+
+        case .pasteSeen:
+            guard isOn, let pasted = next else { return [] }
+            if order == .oldestFirst { entries.removeFirst() } else { entries.removeLast() }
+            lastPasted = pasted
+            if let next { return [.load(next), .showCount(entries.count)] }
+            // Empty: the pasteboard keeps what was just pasted, so ⌘V pastes it again.
+            if endsWhenEmpty {
+                reset()
+                return [.ended]
+            }
+            return [.showCount(0)]
+
+        case .historyPasted:
+            // The history paste took the pasteboard; the stack is not consumed and its next item goes back.
+            guard isOn, let next else { return [] }
+            return [.load(next)]
+
+        case .setOrder(let newOrder):
+            guard newOrder != order else { return [] }
+            order = newOrder
+            guard isOn, let next else { return [] }
+            return [.load(next)]
+
+        case .remove(let id):
+            if lastPasted == id { lastPasted = nil }
+            return removing { $0.removeAll { $0 == id } }
+
+        case .removeEntry(let index):
+            guard entries.indices.contains(index) else { return [] }
+            return removing { $0.remove(at: index) }
+        }
+    }
+
+    /// Removing rows never ends the stack; only pasting can empty it on its own.
+    private mutating func removing(_ change: (inout [Int64]) -> Void) -> [Output] {
+        let before = next
+        let count = entries.count
+        change(&entries)
+        guard isOn, entries.count != count else { return [] }
+        let reload: [Output] = next != before ? next.map { [.load($0)] } ?? [] : []
+        return reload + [.showCount(entries.count)]
+    }
+
+    private mutating func reset() {
+        isOn = false
+        entries = []
+        lastPasted = nil
+    }
+}

@@ -1,0 +1,79 @@
+// CoreGraphics for its geometry types only.
+import CoreGraphics
+
+/// What `NotchGeometry` needs of an `NSScreen`, in AppKit's global coordinates (y up).
+public struct ScreenInfo: Equatable, Sendable {
+    public var frame: CGRect
+    /// `safeAreaInsets.top`.
+    public var safeAreaTop: CGFloat
+    /// Widths of `auxiliaryTopLeftArea` and `auxiliaryTopRightArea`; nil when the screen has none.
+    public var auxiliaryLeftWidth: CGFloat?
+    public var auxiliaryRightWidth: CGFloat?
+
+    public init(frame: CGRect, safeAreaTop: CGFloat = 0, auxiliaryLeftWidth: CGFloat? = nil, auxiliaryRightWidth: CGFloat? = nil) {
+        self.frame = frame
+        self.safeAreaTop = safeAreaTop
+        self.auxiliaryLeftWidth = auxiliaryLeftWidth
+        self.auxiliaryRightWidth = auxiliaryRightWidth
+    }
+}
+
+/// Frames of the closed, widened and open states on one screen. Pure: rebuilt when screens change.
+public struct NotchGeometry: Equatable, Sendable {
+    public static let panelWidth: CGFloat = 700
+    public static let previewWidth: CGFloat = 900
+    /// Extra width on each side after a copy and while a stack is on.
+    public static let copiedWidening: CGFloat = 80
+    public static let stackWidening: CGFloat = 70
+    public static let pillSize = CGSize(width: 110, height: 24)
+    public static let pillInset: CGFloat = 5
+    /// How far below the top edge the panel hangs on a screen without a notch.
+    public static let panelDrop: CGFloat = 8
+    /// The strip at the top centre that opens the panel on a screen without a notch.
+    public static let hoverStripSize = CGSize(width: 120, height: 2)
+
+    public let screen: CGRect
+    /// The camera housing; nil on a screen without a notch (external, older, or rotated).
+    public let notch: CGRect?
+
+    public init(_ info: ScreenInfo) {
+        screen = info.frame
+        // A notch is the gap between the two auxiliary areas, as tall as the top safe area.
+        if info.safeAreaTop > 0, let left = info.auxiliaryLeftWidth, let right = info.auxiliaryRightWidth {
+            let width = info.frame.width - left - right
+            notch = width > 0
+                ? CGRect(x: info.frame.minX + left, y: info.frame.maxY - info.safeAreaTop, width: width, height: info.safeAreaTop)
+                : nil
+        } else {
+            notch = nil
+        }
+    }
+
+    public var hasNotch: Bool { notch != nil }
+
+    /// Where the hover sensor sits: the notch itself, or the strip at the top centre.
+    public var hoverArea: CGRect {
+        notch ?? centred(Self.hoverStripSize, top: 0)
+    }
+
+    /// The black shape shown for a moment after a copy.
+    public var copied: CGRect { widened(by: Self.copiedWidening) }
+
+    /// The black shape shown while a stack is on.
+    public var stack: CGRect { widened(by: Self.stackWidening) }
+
+    /// The open panel: flush with the top under a notch, hanging just below the edge without one.
+    public func panel(width: CGFloat = panelWidth, height: CGFloat) -> CGRect {
+        let size = CGSize(width: min(width, screen.width), height: min(height, screen.height))
+        guard let notch else { return centred(size, top: Self.panelDrop) }
+        return CGRect(x: notch.midX - size.width / 2, y: screen.maxY - size.height, width: size.width, height: size.height)
+    }
+
+    private func widened(by amount: CGFloat) -> CGRect {
+        notch?.insetBy(dx: -amount, dy: 0) ?? centred(Self.pillSize, top: Self.pillInset)
+    }
+
+    private func centred(_ size: CGSize, top: CGFloat) -> CGRect {
+        CGRect(x: screen.midX - size.width / 2, y: screen.maxY - top - size.height, width: size.width, height: size.height)
+    }
+}
