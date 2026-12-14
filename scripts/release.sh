@@ -49,8 +49,15 @@ ditto -c -k --keepParent $APP "$OUT/CleanerClipboard-$version.zip"
 stage=$(mktemp -d)
 ditto $APP $stage/CleanerClipboard.app
 ln -s /Applications $stage/Applications
-hdiutil create -quiet -volname CleanerClipboard -srcfolder $stage -format UDZO "$OUT/CleanerClipboard-$version.dmg"
-rm -rf $stage
+# HFS+ with its "open this folder" flag set, so a double-click in Finder always opens the window with the app
+# and the Applications shortcut. bless --openfolder no longer works on Apple silicon, so the flag (finderInfo[2]
+# in the volume header, at byte 1112 of an image with no partition map) is set to the root folder (id 2) directly.
+rwdir=$(mktemp -d)
+hdiutil create -quiet -volname CleanerClipboard -srcfolder $stage -fs HFS+ -layout NONE -format UDRW $rwdir/rw.dmg
+[[ $(head -c 1026 $rwdir/rw.dmg | tail -c 2) == "H+" ]] || { echo "rw.dmg has no HFS+ header at 1024"; exit 1; }
+printf '\x00\x00\x00\x02' | dd of=$rwdir/rw.dmg bs=1 seek=1112 conv=notrunc status=none
+hdiutil convert -quiet $rwdir/rw.dmg -format UDZO -o "$OUT/CleanerClipboard-$version.dmg"
+rm -rf $stage $rwdir
 if [[ $ID == - ]]; then
   codesign --sign - "$OUT/CleanerClipboard-$version.dmg"
 else
