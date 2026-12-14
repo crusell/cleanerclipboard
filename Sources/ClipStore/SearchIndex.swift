@@ -8,6 +8,8 @@ public final class SearchIndex: Sendable {
     private struct State {
         var entries: [Ranker.Entry] = []
         var isReady = false
+        /// Goes up with every clear, so a build read before it is not put back.
+        var generation = 0
     }
 
     private let state = Mutex(State())
@@ -16,10 +18,16 @@ public final class SearchIndex: Sendable {
 
     public var isReady: Bool { state.withLock { $0.isReady } }
     public var count: Int { state.withLock { $0.entries.count } }
+    /// Read before `Store.searchEntries` and passed to `build`.
+    public var generation: Int { state.withLock { $0.generation } }
 
-    /// Replaces the whole index, from `Store.searchEntries`.
-    public func build(_ entries: [Ranker.Entry]) {
+    /// Replaces the whole index, from `Store.searchEntries`. Ignored when the index was cleared since `generation` was read.
+    public func build(_ entries: [Ranker.Entry], generation: Int? = nil) {
         state.withLock {
+            if let generation, generation != $0.generation {
+                $0.isReady = true
+                return
+            }
             // Inserts that arrived while building are kept.
             let built = Set(entries.map(\.id))
             $0.entries = entries + $0.entries.filter { !built.contains($0.id) }
@@ -41,7 +49,10 @@ public final class SearchIndex: Sendable {
 
     /// Clear history wipes it.
     public func clear() {
-        state.withLock { $0.entries = [] }
+        state.withLock {
+            $0.entries = []
+            $0.generation += 1
+        }
     }
 
     public func search(_ query: String, filter: Filter = .all) -> [Int64] {

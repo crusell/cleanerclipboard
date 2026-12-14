@@ -174,10 +174,16 @@ final class HistoryModel {
         if next >= rows.count - 5 { loadMore() }
     }
 
-    /// Paste as plain text does nothing for an image: it has no text. A file that has moved or been deleted cannot be pasted.
+    /// Paste as plain text does nothing for an image: it has no text. A file that has moved or been deleted cannot be pasted;
+    /// that is checked off the main thread, as a sleeping disk or a lost network volume can take seconds to answer.
     func paste(_ item: Item, plain: Bool) {
-        guard !(plain && item.kind == .image), !FileCheck.isMissing(item, in: store) else { return }
-        onPaste(item, plain)
+        guard !(plain && item.kind == .image) else { return }
+        guard item.kind == .file else { return onPaste(item, plain) }
+        let store = store
+        Task {
+            let missing = await Task.detached(priority: .userInitiated) { FileCheck.isMissing(item, in: store) }.value
+            if !missing { onPaste(item, plain) }
+        }
     }
 
     /// A click selects; a double click pastes.

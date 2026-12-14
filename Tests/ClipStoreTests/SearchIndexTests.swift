@@ -59,4 +59,16 @@ import Testing
         index.build([Ranker.Entry(id: 1, kind: .text, pinned: false, lastUsed: date, fields: ["old"])])
         #expect(Set(index.search("")) == [1, 9])
     }
+
+    /// A build read before Clear history does not put the deleted items back.
+    @Test func buildAfterClearIsIgnored() {
+        let index = SearchIndex()
+        let date = Date(timeIntervalSince1970: 0)
+        let generation = index.generation
+        index.clear()
+        index.build([Ranker.Entry(id: 1, kind: .text, pinned: false, lastUsed: date, fields: ["old"])], generation: generation)
+        #expect(index.isReady && index.count == 0)
+        index.build([Ranker.Entry(id: 2, kind: .text, pinned: false, lastUsed: date, fields: ["new"])], generation: index.generation)
+        #expect(index.search("") == [2])
+    }
 }

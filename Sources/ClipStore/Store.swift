@@ -355,14 +355,19 @@ public final class Store: @unchecked Sendable {
     /// Deletes what is too old or beyond the count. Pinned items, and items waiting in a stack, are kept.
     @discardableResult
     public func applyRetention(_ retention: Retention, now: Date = .now) throws -> Set<Int64> {
+        let expired = try expired(by: retention, now: now)
+        try delete(expired)
+        return expired
+    }
+
+    /// What `applyRetention` would delete, deleting nothing: a tighter limit is confirmed first.
+    public func expired(by retention: Retention, now: Date = .now) throws -> Set<Int64> {
         let entries = try lock.withLock {
             try db.query("SELECT id, last_used, pinned OR id IN (SELECT item_id FROM stack_item) FROM item").map {
                 Retention.Entry(id: $0[0].int ?? 0, lastUsed: Date(timeIntervalSince1970: $0[1].double ?? 0), pinned: $0[2].int == 1)
             }
         }
-        let expired = retention.expired(entries, now: now)
-        try delete(expired)
-        return expired
+        return retention.expired(entries, now: now)
     }
 
     /// Clear history: every row and file goes, and the database is compacted so nothing is left in free pages.

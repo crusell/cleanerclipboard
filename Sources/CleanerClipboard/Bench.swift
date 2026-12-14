@@ -217,7 +217,7 @@ enum Bench {
             "ignored_apps_default": settings.ignoredApps == IgnoreRules.defaultApps,
             "guide_due": !settings.guideSeen,
             "stack_off_oldest_first": app.stack?.isOn == false && app.stack?.machine.order == .oldestFirst,
-            "settings_window": SettingsWindow.make(SettingsActions(updater: nil, stack: app.stack) {}).frame.height > 100,
+            "settings_window": SettingsWindow.make(SettingsActions(updater: nil, stack: app.stack, expiredCount: { _ in 0 }) {}).frame.height > 100,
             "guide_window": OnboardingWindow.make(GuideStatus(), askForAccess: {}, done: {}).frame.height > 100,
         ]
         finish(["check": "defaults", "results": checks], ok: checks.values.allSatisfy { $0 })

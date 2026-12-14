@@ -1,6 +1,7 @@
 import AppKit
 import ClipCore
 import ClipStore
+import ImageIO
 import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,8 +9,8 @@ import UniformTypeIdentifiers
 /// What the preview shows of one item, read and unsealed off the main thread.
 nonisolated struct PreviewContent: Sendable {
     enum Body: Sendable {
-        /// The image data as copied, and its type ("PNG").
-        case image(Data, type: String)
+        /// The image scaled down to what the pane can show, and its type ("PNG").
+        case image(PreviewImage?, type: String)
         /// The files, and whether any of them has moved or been deleted.
         case files([URL], missing: Bool, kind: String?, size: Int?)
         /// Up to `PreviewContent.shownText` characters, with counts over the whole text.
@@ -19,6 +20,8 @@ nonisolated struct PreviewContent: Sendable {
 
     /// Text beyond this is not drawn; the counts still cover all of it.
     static let shownText = 20_000
+    /// The longest side of a preview image, in pixels: the pane is about 560 pt wide.
+    static let imagePixels = 1_200
 
     var body: Body
 
@@ -29,7 +32,7 @@ nonisolated struct PreviewContent: Sendable {
             guard let rep = reps.first(where: { $0.type == TypeFilter.png }) ?? reps.first(where: { $0.type == TypeFilter.tiff }) else {
                 return PreviewContent(body: .none)
             }
-            return PreviewContent(body: .image(rep.data, type: rep.type == TypeFilter.png ? "PNG" : "TIFF"))
+            return PreviewContent(body: .image(PreviewImage(rep.data, maxPixels: imagePixels), type: rep.type == TypeFilter.png ? "PNG" : "TIFF"))
         case .file:
             let urls = FileCheck.urls(item, in: store)
             let missing = urls.isEmpty || urls.contains { !FileManager.default.fileExists(atPath: $0.path) }
@@ -41,6 +44,24 @@ nonisolated struct PreviewContent: Sendable {
             let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
             return PreviewContent(body: .text(String(text.prefix(shownText)), characters: text.count, words: words))
         }
+    }
+}
+
+/// A copied image decoded and scaled down off the main thread, so drawing it neither stalls nor holds a full-size bitmap.
+nonisolated struct PreviewImage: @unchecked Sendable {
+    /// Immutable once made.
+    let image: CGImage
+
+    init?(_ data: Data, maxPixels: Int) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+              ] as CFDictionary)
+        else { return nil }
+        self.image = image
     }
 }
 
@@ -64,7 +85,6 @@ struct PreviewPane: View {
     let model: HistoryModel
     let item: Item
     @State private var content: PreviewContent?
-    @State private var image: NSImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -82,10 +102,7 @@ struct PreviewPane: View {
         .background(Color.field, in: RoundedRectangle(cornerRadius: 16))
         .task(id: item.id) {
             content = nil
-            image = nil
-            let loaded = await model.previewContent(of: item)
-            if case .image(let data, _) = loaded.body { image = NSImage(data: data) }
-            content = loaded
+            content = await model.previewContent(of: item)
         }
     }
 
@@ -96,10 +113,10 @@ struct PreviewPane: View {
 
     @ViewBuilder private var media: some View {
         switch (item.kind, content?.body) {
-        case (_, .image?):
+        case (_, .image(let image, _)?):
             ZStack {
                 Color.black
-                if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
+                if let image { Image(decorative: image.image, scale: 1).resizable().aspectRatio(contentMode: .fit) }
             }
         case (_, .files(let urls, let missing, _, _)?):
             if missing || urls.isEmpty {

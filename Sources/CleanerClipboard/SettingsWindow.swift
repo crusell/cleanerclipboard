@@ -6,6 +6,8 @@ import SwiftUI
 struct SettingsActions {
     let updater: Updater?
     let stack: StackController?
+    /// How many items a retention would delete now, counted off the main thread.
+    let expiredCount: (Retention) async -> Int
     /// Clears the history after the person has confirmed.
     let clearHistory: () -> Void
 }
@@ -84,10 +86,10 @@ private struct SettingsView: View {
                 Toggle("Show an icon in the menu bar", isOn: $settings.showsMenuBarIcon)
             }
             Section("History") {
-                Picker("Keep copies for", selection: $settings.retention.age) {
+                Picker("Keep copies for", selection: retention(\.age)) {
                     ForEach(Retention.Age.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Picker("Keep at most", selection: $settings.retention.maxCount) {
+                Picker("Keep at most", selection: retention(\.maxCount)) {
                     ForEach(Retention.counts, id: \.self) { Text("\($0.formatted()) items").tag($0) }
                 }
                 LabeledContent("Delete every item, pinned ones too") {
@@ -135,6 +137,27 @@ private struct SettingsView: View {
         } label: {
             Text(action.label)
         }
+    }
+
+    /// A limit that would delete items now asks first; cancelling leaves the picker as it was.
+    private func retention<Value>(_ path: WritableKeyPath<Retention, Value>) -> Binding<Value> {
+        Binding(get: { settings.retention[keyPath: path] }, set: { value in
+            var new = settings.retention
+            new[keyPath: path] = value
+            Task {
+                let count = await actions.expiredCount(new)
+                if count == 0 || confirmRetention(count) { settings.retention = new }
+            }
+        })
+    }
+
+    private func confirmRetention(_ count: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = count == 1 ? "Delete 1 item now?" : "Delete \(count.formatted()) items now?"
+        alert.informativeText = "The new limit deletes copies that are not pinned or waiting in a stack. This cannot be undone."
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func confirmClear() {

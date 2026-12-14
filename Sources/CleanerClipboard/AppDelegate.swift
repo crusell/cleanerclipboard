@@ -49,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let index = index, retention = settings.retention
         Task.detached(priority: .utility) { [weak self] in
             _ = try? store.applyRetention(retention)
-            if let entries = try? store.searchEntries(appName: AppNames.shared.name) { index.build(entries) }
+            let generation = index.generation
+            if let entries = try? store.searchEntries(appName: AppNames.shared.name) { index.build(entries, generation: generation) }
             // An open panel filters as soon as the index is ready.
             await MainActor.run { self?.panel.model?.reload(keeping: self?.panel.model?.selection) }
         }
@@ -291,7 +292,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showSettings() {
         panel.close()
         OnboardingWindow.shared.stopFloating()
-        SettingsWindow.shared.show(SettingsActions(updater: updater, stack: stack) { [weak self] in self?.clearHistory() })
+        let store = store
+        let expiredCount: (Retention) async -> Int = { retention in
+            guard let store else { return 0 }
+            return await Task.detached(priority: .userInitiated) { (try? store.expired(by: retention).count) ?? 0 }.value
+        }
+        SettingsWindow.shared.show(SettingsActions(updater: updater, stack: stack, expiredCount: expiredCount) { [weak self] in
+            self?.clearHistory()
+        })
     }
 
     @objc private func showGuide() {
@@ -306,11 +314,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Every item and file goes; a stack that is on ends first, as its items go too.
+    /// The store work (delete, files, compaction) runs off the main thread; the index is cleared once it is done.
     private func clearHistory() {
         guard let store else { return }
         if stack?.isOn == true { stack?.send(.end) }
-        try? store.clear()
-        index.clear()
+        let index = index
+        Task.detached(priority: .userInitiated) { [weak self] in
+            try? store.clear()
+            index.clear()
+            await MainActor.run { self?.panel.model?.reload() }
+        }
     }
 
     // MARK: Menu

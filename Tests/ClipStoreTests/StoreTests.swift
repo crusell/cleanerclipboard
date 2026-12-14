@@ -182,6 +182,9 @@ import Testing
         _ = machine.handle(.copied(stacked.id))
         try store.saveStack(machine)
 
+        // Counting what would go deletes nothing.
+        #expect(try store.expired(by: .default, now: now) == [old.id])
+        #expect(try store.items().count == 4)
         let gone = try store.applyRetention(.default, now: now)
         #expect(gone == [old.id])
         #expect(Set(try store.items().map(\.id)) == [pinned.id, stacked.id, recent.id])
