@@ -107,7 +107,9 @@ enum Bench {
                 // Images spread through the history, so the first rows of the panel show some.
                 let reps = (i * images) % items < images ? [Representation(type: TypeFilter.png, data: seedImage(i))]
                     : [Representation(type: TypeFilter.plainText, data: Data("Bench item \(i): \(String(repeating: "text ", count: i % 40))".utf8))]
-                _ = try store.insert(Capture(representations: reps, source: "com.example.bench"), now: .now - Double(items - i))
+                if case .added(let item) = try store.insert(Capture(representations: reps, source: "com.example.bench"), now: .now - Double(items - i)) {
+                    store.makeThumbnails(of: item)
+                }
             }
         } catch {
             finish(["error": "could not fill the history: \(error)"], ok: false)

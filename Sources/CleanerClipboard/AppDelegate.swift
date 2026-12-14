@@ -91,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in self?.stack?.send(.unrecordedCopy) }
         }
         onStored?(insertion, elapsed)
+        if case .added(let item) = insertion { store.makeThumbnails(of: item) }
     }
 
     var watcherForBench: Watcher? { watcher }

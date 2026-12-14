@@ -32,7 +32,7 @@ Files are readable by your user only (mode 0600) and the folder is excluded from
 - A random 256-bit key is made at first launch and kept in the Keychain as a generic password, available after first unlock, on this Mac only, never synced.
 - Two keys are derived from it with HKDF: one seals data with AES-GCM, the other keys the HMAC-SHA256 used to spot copies already stored, so the hashes reveal nothing.
 - Sealed: titles, plain text, every representation, blobs and thumbnails. File names of blobs and thumbnails are keyed hashes.
-- In the clear, so retention and filters work without the key: kind, dates, size, pinned, and the source app's bundle id.
+- In the clear, so retention, filters and stack mode work without the key: kind, dates, size, pinned, the source app's bundle id, the type name of each representation (for example public.png or public.file-url), and the stack's state: on or off, its order and which items it holds, in which positions.
 - Search runs over an index held in memory only. Nothing searchable is written to disk in the clear, and previews of images are drawn from memory, not from a decrypted file.
 - If the key is missing (for example after the Keychain was reset), the old history cannot be read. The app says so once, moves the old folder aside and starts empty. It never makes a new key over old data.
 

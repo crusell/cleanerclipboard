@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Small images for the rows, made once when an image is stored.
+/// Small images for the rows, made once just after an image is stored.
 enum Thumbnails {
     /// A 36 pt thumbnail on 1x and 2x displays.
     static let sizes = [72, 144]

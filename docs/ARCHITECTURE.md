@@ -50,7 +50,7 @@ On a change it reads the type list and skips the copy when it is our own write, 
 - `blobs/<keyed hash>`: representations over 16 KB.
 - `thumbs/<keyed hash>-72.heic` and `-144.heic`: image thumbnails.
 
-Titles, plain text, representations, blobs and thumbnails are sealed with AES-GCM. Kind, dates, size, pinned and source app stay in the clear, so retention and filters need no key. A random 256-bit key is made at first launch and kept in the Keychain (this device only, not synced); HKDF derives one key for sealing and one for the dedupe HMAC. If the key is missing or cannot open the store, the old folder is moved aside, the person is told once, and an empty history starts. A new key is never made over old data.
+Titles, plain text, representations, blobs and thumbnails are sealed with AES-GCM. Kind, dates, size, pinned, source app, representation type names and the stack (on or off, order, item ids and positions) stay in the clear, so retention, filters and stack mode need no key. A random 256-bit key is made at first launch and kept in the Keychain (this device only, not synced); HKDF derives one key for sealing and one for the dedupe HMAC. If the key is missing or cannot open the store, the old folder is moved aside, the person is told once, and an empty history starts. A new key is never made over old data.
 
 Dedupe uses the keyed hash of the kept representations: copying something already stored moves it to the top. Retention runs at launch and after each insert; pinned items and items waiting in a stack are kept. Clear history deletes every row and file and compacts the database.
 

@@ -131,6 +131,19 @@ import Testing
         }
     }
 
+    @Test func thumbnailsAreMadeAfterStoring() throws {
+        let store = try open()
+        let thumbs = temp.store.appending(path: "thumbs").path
+        let item = try #require(added(try store.insert(Capture(representations: [Representation(type: TypeFilter.png, data: image(width: 300, height: 200))], source: nil))))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: thumbs).isEmpty)
+        store.makeThumbnails(of: item)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: thumbs).count == 2)
+        // An item deleted before its thumbnails were made leaves none behind.
+        try store.delete([item.id])
+        store.makeThumbnails(of: item)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: thumbs).isEmpty)
+    }
+
     @Test func sealedRoundTrip() throws {
         let store = try open()
         let big = Data((0..<40_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })

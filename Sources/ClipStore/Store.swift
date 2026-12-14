@@ -15,7 +15,7 @@ public struct Capture: Sendable {
 
 /// The history on disk. Content is sealed by the vault; kind, dates, size, pinned and source stay in the
 /// clear so retention and filters need no key. Thread safe: every call takes one lock, and the slow part
-/// of an insert (sealing, thumbnails, blob files) runs outside it.
+/// of an insert (sealing, blob files) runs outside it.
 public final class Store: @unchecked Sendable {
     public enum Insertion: Sendable {
         case added(Item)
@@ -153,12 +153,8 @@ public final class Store: @unchecked Sendable {
         let hash = hasher.hash(reps)
         if let existing = try touch(hash: hash, now: now) { return .existing(existing) }
 
-        // Sealing, thumbnails and blob files, outside the lock.
+        // Sealing and blob files, outside the lock. Thumbnails are made afterwards (`makeThumbnails`).
         let (title, plain) = Self.describe(kind: kind, reps: reps, text: text, pixels: pixels, reduced: reduced)
-        let name = ItemHasher.fileName(hash)
-        if kind == .image, let data = reps.first?.data {
-            for (px, thumb) in Thumbnails.make(data) { try thumbs.write(thumb, name: "\(name)-\(px)") }
-        }
         var rows: [(type: String, data: Data?, blob: String?)] = []
         for rep in reps {
             if rep.data.count <= Self.inlineLimit {
@@ -281,9 +277,24 @@ public final class Store: @unchecked Sendable {
         return Self.describe(kind: kind, reps: reps, text: text, pixels: nil, reduced: false).1
     }
 
-    /// The HEIC thumbnail of an image, 72 or 144 px on its longest side.
+    /// The HEIC thumbnail of an image, 72 or 144 px on its longest side. Made now if it is not there yet.
     public func thumbnail(of item: Item, pixels: Int) -> Data? {
-        try? thumbs.read("\(ItemHasher.fileName(item.hash))-\(pixels)")
+        let name = "\(ItemHasher.fileName(item.hash))-\(pixels)"
+        if let data = try? thumbs.read(name) { return data }
+        makeThumbnails(of: item)
+        return try? thumbs.read(name)
+    }
+
+    /// Writes the thumbnails of an image. Kept off `insert`, so storing a large image does not wait for them.
+    public func makeThumbnails(of item: Item) {
+        guard item.kind == .image else { return }
+        let name = ItemHasher.fileName(item.hash)
+        guard Thumbnails.sizes.contains(where: { !thumbs.exists("\(name)-\($0)") }),
+              let data = try? representations(of: item.id).first?.data else { return }
+        for (px, thumb) in Thumbnails.make(data) { try? thumbs.write(thumb, name: "\(name)-\(px)") }
+        // Deleted or cleared meanwhile: leave nothing behind.
+        let stored = (try? lock.withLock { try db.query("SELECT 1 FROM item WHERE hash = ?", [.blob(item.hash)]) })?.isEmpty == false
+        if !stored { for px in Thumbnails.sizes { thumbs.remove("\(name)-\(px)") } }
     }
 
     /// What the search index holds: titles and the start of the text, unsealed. App names are looked up
