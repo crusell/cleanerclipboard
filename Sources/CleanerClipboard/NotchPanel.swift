@@ -113,13 +113,16 @@ struct PanelRoot: View {
     }
 }
 
-/// Opens and closes the panel. A new panel and model for each opening, so nothing is held while closed.
+/// Opens and closes the panel. A new view and model for each opening, so no history is held while closed;
+/// only the empty window is kept.
 final class PanelController {
     static let height: CGFloat = 548
     static let ear: CGFloat = 12
 
     private(set) var panel: NotchPanel?
     private(set) var model: HistoryModel?
+    /// The closed window, kept empty for the next opening: making a window is a few ms of each open.
+    private var spare: NotchPanel?
     private var monitors: [Any] = []
     private let makeModel: () -> HistoryModel?
     /// After each close.
@@ -143,7 +146,10 @@ final class PanelController {
         let ear = geometry.hasNotch ? Self.ear : 0
         let body = geometry.panel(height: Self.height)
         let start = geometry.notch?.size ?? NotchGeometry.pillSize
-        let panel = NotchPanel(frame: body.insetBy(dx: -ear, dy: 0))
+        let frame = body.insetBy(dx: -ear, dy: 0)
+        let panel = spare ?? NotchPanel(frame: frame)
+        spare = nil
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
         let hosting = NSHostingView(rootView: PanelRoot(model: model, size: body.size, start: start, ear: ear, notched: geometry.hasNotch))
         hosting.sizingOptions = []
         panel.contentView = hosting
@@ -172,6 +178,11 @@ final class PanelController {
         self.panel = nil
         model = nil
         panel.orderOut(nil)
+        spare = panel
+        // The view (and the history it shows) goes after the event that closed it, not inside it.
+        DispatchQueue.main.async { [weak self] in
+            if self?.spare === panel { panel.contentView = nil }
+        }
         onClose()
     }
 }

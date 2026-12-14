@@ -53,9 +53,9 @@ final class Paster {
     /// The key that types `character` in the current keyboard layout, so ⌘V works with other layouts.
     /// Layouts that type no Latin letters fall back to the layout used for shortcuts.
     static func keyCode(for character: String) -> Int? {
-        let sources = [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()]
-        for source in sources {
-            guard let source = source?.takeRetainedValue(),
+        // Each source is copied only when reached, so none is left unreleased by the early return.
+        for copy in [TISCopyCurrentKeyboardLayoutInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInputSource] {
+            guard let source = copy()?.takeRetainedValue(),
                   let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
             let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
             guard let bytes = CFDataGetBytePtr(data) else { continue }

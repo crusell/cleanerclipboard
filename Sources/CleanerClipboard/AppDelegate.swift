@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let store else { return nil }
         access.check()
         status.hide()
-        let model = HistoryModel(store: store, index: index, notRecorded: paster.pasteboard.accessBehavior == .alwaysDeny,
+        let model = HistoryModel(store: store, index: index, notRecorded: paster.pasteboard.accessBehavior != .alwaysAllow,
                                  shortcut: settings.shortcuts[.openPanel]?.display)
         model.onPaste = { [weak self] item, plain in self?.paste(item, plain: plain) }
         model.onCopy = { [weak self] item in self?.copyWithoutPasting(item) }

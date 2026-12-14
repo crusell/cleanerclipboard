@@ -238,9 +238,12 @@ public final class Store: @unchecked Sendable {
 
     // MARK: Reading
 
-    /// One page of the list: pinned first, then most recently used.
-    public func items(limit: Int = 50, offset: Int = 0) throws -> [Item] {
-        try lock.withLock { try fetch(where: "1", [], limit: limit, offset: offset) }
+    /// One page of the list: pinned first, then most recently used. With `kinds`, only items of those kinds.
+    public func items(limit: Int = 50, offset: Int = 0, kinds: [Kind]? = nil) throws -> [Item] {
+        guard let kinds else { return try lock.withLock { try fetch(where: "1", [], limit: limit, offset: offset) } }
+        guard !kinds.isEmpty else { return [] }
+        let marks = kinds.map { _ in "?" }.joined(separator: ",")
+        return try lock.withLock { try fetch(where: "kind IN (\(marks))", kinds.map { .text($0.rawValue) }, limit: limit, offset: offset) }
     }
 
     public func item(_ id: Int64) throws -> Item? {
@@ -284,20 +287,28 @@ public final class Store: @unchecked Sendable {
     }
 
     /// What the search index holds: titles and the start of the text, unsealed. App names are looked up
-    /// once per source app, outside the lock, and rows are read one at a time.
+    /// once per source app, outside the lock. Sealed rows are read in chunks under the lock and unsealed
+    /// outside it, so the main thread never waits for the whole build. The order does not matter: search sorts.
     public func searchEntries(appName: (String) -> String? = { _ in nil }) throws -> [Ranker.Entry] {
         let sources = try lock.withLock { try db.query("SELECT DISTINCT source FROM item WHERE source IS NOT NULL").compactMap { $0[0].text } }
         var names: [String: String] = [:]
         for source in sources { names[source] = appName(source) }
-        return try lock.withLock {
-            var entries: [Ranker.Entry] = []
-            try db.each(Self.select + "ORDER BY pinned DESC, last_used DESC, id DESC") { row in
-                let item = try self.item(from: row)
+        var entries: [Ranker.Entry] = []
+        var below = Int64.max
+        while true {
+            let rows = try lock.withLock {
+                try db.query(Self.select + "WHERE id < ? ORDER BY id DESC LIMIT ?", [.int(below), .int(Int64(Self.entryChunk))])
+            }
+            for row in rows {
+                let item = try item(from: row)
                 entries.append(Ranker.Entry(item, appName: item.source.flatMap { names[$0] }))
             }
-            return entries
+            guard rows.count == Self.entryChunk, let last = rows.last?[0].int else { return entries }
+            below = last
         }
     }
+
+    private static let entryChunk = 256
 
     private static let select = "SELECT id, kind, created, last_used, source, hash, byte_size, pinned, title, plain FROM item "
 

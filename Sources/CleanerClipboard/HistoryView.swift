@@ -8,7 +8,9 @@ import SwiftUI
 /// Search runs on the in-memory index; until it is built the list shows the most recent rows.
 @Observable
 final class HistoryModel {
-    static let pageSize = 50
+    nonisolated static let pageSize = 50
+    /// The first page fills the visible list and no more, so the first frame lays out fewer rows.
+    nonisolated static let firstPageSize = 12
 
     var query = "" {
         didSet { if query != oldValue { reload() } }
@@ -18,7 +20,7 @@ final class HistoryModel {
     }
     private(set) var rows: [Item] = []
     var selection: Int64?
-    /// "Paste from other apps" is set to deny.
+    /// "Paste from other apps" is not set to always allow (PLAN 3.3).
     let notRecorded: Bool
     /// The shortcut that opens the panel, for the header; nil when cleared.
     let shortcut: String?
@@ -54,7 +56,8 @@ final class HistoryModel {
         rows = []
         fetched = 0
         exhausted = false
-        loadMore()
+        // Enough rows to reach the old place, so a delete or pin further down keeps the list where it was.
+        loadMore(max(Self.firstPageSize, (place ?? 0) + 1))
         if let keeping, rows.contains(where: { $0.id == keeping }) {
             selection = keeping
         } else if let place, !rows.isEmpty {
@@ -64,18 +67,20 @@ final class HistoryModel {
         }
     }
 
-    func loadMore() {
+    func loadMore(_ size: Int = pageSize) {
         guard !exhausted else { return }
         if let ids {
-            let slice = Array(ids.dropFirst(fetched).prefix(Self.pageSize))
+            let slice = Array(ids.dropFirst(fetched).prefix(size))
             fetched += slice.count
             exhausted = fetched >= ids.count
             rows += (try? store.items(ids: slice)) ?? []
         } else {
-            let page = (try? store.items(limit: Self.pageSize, offset: fetched)) ?? []
+            // The filter runs in SQL, so a page is never empty while older matches remain.
+            let kinds = filter == .all ? nil : Kind.allCases.filter(filter.admits)
+            let page = (try? store.items(limit: size, offset: fetched, kinds: kinds)) ?? []
             fetched += page.count
-            exhausted = page.count < Self.pageSize
-            rows += page.filter { filter.admits($0.kind) }
+            exhausted = page.count < size
+            rows += page
         }
     }
 

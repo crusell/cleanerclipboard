@@ -52,6 +52,28 @@ import Testing
         #expect(entries.count == 20 && asked.sorted() == ["com.example.a", "com.example.b"])
     }
 
+    /// Before the index is ready, a filtered page comes from SQL, so older matches are found past recent rows of other kinds.
+    @Test func itemsFilterByKind() throws {
+        let store = try open()
+        let address = Data("https://example.com".utf8)
+        let link = try #require(added(try store.insert(Capture(representations: [Representation(type: TypeFilter.url, data: address),
+                                                                                 Representation(type: TypeFilter.plainText, data: address)], source: nil), now: now)))
+        #expect(link.kind == .link)
+        for i in 0..<60 { _ = try store.insert(text("text \(i)"), now: now.addingTimeInterval(Double(i + 1))) }
+        #expect(try store.items(limit: 50, kinds: [.link]).map(\.id) == [link.id])
+        #expect(try store.items(limit: 50, kinds: [.text, .richText]).count == 50)
+        #expect(try store.items(kinds: []) == [])
+    }
+
+    /// Entries are read in chunks; every row is there exactly once.
+    @Test func searchEntriesReadEveryChunk() throws {
+        let store = try open()
+        var ids: Set<Int64> = []
+        for i in 0..<600 { if let item = added(try store.insert(text("item \(i)"))) { ids.insert(item.id) } }
+        let entries = try store.searchEntries()
+        #expect(entries.count == 600 && Set(entries.map(\.id)) == ids)
+    }
+
     @Test func dedupeMovesTheOldItemToTheTop() throws {
         let store = try open()
         let first = try #require(added(try store.insert(text("same"), now: now)))

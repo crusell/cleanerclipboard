@@ -256,7 +256,7 @@ enum Bench {
     // MARK: Search
 
     /// 10,000 items in a throwaway store: index build time (with app names looked up as the app does), and
-    /// every prefix of some queries as typed.
+    /// every prefix of some queries as typed, timed from keystroke to the first page of rows.
     nonisolated private static func search() {
         do {
             let folder = scratch.appending(path: "search")
@@ -278,8 +278,10 @@ enum Bench {
             var times: [Double] = []
             for query in ["release notch", "quarterly report london", "pasteboard 99", "zzz", "garden recipe flight", "budget 4521"] {
                 for end in query.indices.dropFirst() + [query.endIndex] {
+                    // Keystroke to rows, as the panel does it: search, then the first page from the store.
                     let t = ContinuousClock.now
-                    _ = index.search(String(query[..<end]))
+                    let ids = index.search(String(query[..<end]))
+                    _ = try store.items(ids: Array(ids.prefix(HistoryModel.pageSize)))
                     times.append((ContinuousClock.now - t) / .milliseconds(1))
                 }
             }
