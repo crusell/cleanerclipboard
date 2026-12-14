@@ -33,4 +33,11 @@ import Testing
     @Test func emptyIgnoreList() {
         #expect(IgnoreRules(ignoredApps: []).decision(types: text, frontApp: "com.apple.Passwords") == .keep(text))
     }
+
+    @Test func privateCopiesKeptWhenSkippingIsOff() {
+        let rules = IgnoreRules(skipsPrivate: false)
+        #expect(rules.decision(types: text + [IgnoreRules.concealed], frontApp: nil) == .keep(text))
+        #expect(rules.decision(types: text + ["org.nspasteboard.TransientType"], frontApp: nil) == .skip(.types(.marked)))
+        #expect(rules.decision(types: text + [IgnoreRules.concealed], frontApp: "com.apple.Passwords") == .skip(.ignoredApp))
+    }
 }

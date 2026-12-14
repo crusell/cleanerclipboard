@@ -79,7 +79,9 @@ nonisolated struct PanelShape: Shape {
 /// the last 80 ms. With Reduce Motion it only fades, in 80 ms.
 struct PanelRoot: View {
     let model: HistoryModel
+    /// The panel's size, and its width while previewing.
     let size: CGSize
+    let previewWidth: CGFloat
     let start: CGSize
     let ear: CGFloat
     let notched: Bool
@@ -88,6 +90,7 @@ struct PanelRoot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let size = model.previewing ? CGSize(width: previewWidth, height: size.height) : size
         let current = open ? size : start
         let shape = PanelShape(ear: ear, radius: notched ? 28 : 22, roundsTop: !notched)
         ZStack(alignment: .top) {
@@ -145,14 +148,19 @@ final class PanelController {
         let geometry = screen.geometry
         let ear = geometry.hasNotch ? Self.ear : 0
         let body = geometry.panel(height: Self.height)
+        let wide = geometry.panel(width: NotchGeometry.previewWidth, height: Self.height)
         let start = geometry.notch?.size ?? NotchGeometry.pillSize
         let frame = body.insetBy(dx: -ear, dy: 0)
         let panel = spare ?? NotchPanel(frame: frame)
         spare = nil
         if panel.frame != frame { panel.setFrame(frame, display: false) }
-        let hosting = NSHostingView(rootView: PanelRoot(model: model, size: body.size, start: start, ear: ear, notched: geometry.hasNotch))
+        let hosting = NSHostingView(rootView: PanelRoot(model: model, size: body.size, previewWidth: wide.width, start: start, ear: ear, notched: geometry.hasNotch))
         hosting.sizingOptions = []
         panel.contentView = hosting
+        // The window grows to the preview width and back; the content stays centred under the notch.
+        model.onPreviewChange = { [weak panel] previewing in
+            panel?.setFrame((previewing ? wide : body).insetBy(dx: -ear, dy: 0), display: true)
+        }
         panel.onResignKey = { [weak self, weak panel] in
             if let panel, self?.panel === panel { self?.close() }
         }
@@ -163,7 +171,7 @@ final class PanelController {
 
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let model = self.model, event.window === self.panel else { return event }
-            return model.handle(event) ? nil : event
+            return model.handlePreviewing(event) ? nil : event
         } as Any)
         // A click anywhere outside closes it. Only while open; nothing watches the mouse while closed.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in

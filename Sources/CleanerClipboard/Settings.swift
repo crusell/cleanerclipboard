@@ -1,11 +1,13 @@
 import ClipCore
 import Foundation
 import Observation
+import ServiceManagement
 
-/// What the person has chosen, saved in UserDefaults. The window that changes these arrives with the other settings.
+/// What the person has chosen, saved in UserDefaults.
 @Observable
 final class Settings {
-    static let shared = Settings(.standard)
+    /// Benchmarks and checks use a throwaway domain, never the person's settings.
+    static let shared = Settings(Bench.isRunning ? Bench.defaults : .standard)
 
     /// What a display without a notch shows.
     enum NoNotch: String, CaseIterable {
@@ -13,6 +15,13 @@ final class Settings {
         case pill
         /// No pill and no hover.
         case shortcutOnly
+
+        var label: String {
+            switch self {
+            case .pill: "Pill at the top"
+            case .shortcutOnly: "Shortcut only"
+            }
+        }
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -52,6 +61,36 @@ final class Settings {
         didSet { save(endsStackWhenEmpty, "EndsStackWhenEmpty") }
     }
 
+    /// How long and how many items the history keeps.
+    var retention: Retention {
+        didSet {
+            defaults.set(retention.age.rawValue, forKey: "KeepFor")
+            defaults.set(retention.maxCount, forKey: "KeepAtMost")
+            onChange()
+        }
+    }
+
+    /// "Skip passwords and anything an app marks as private".
+    var skipsPrivate: Bool {
+        didSet { save(skipsPrivate, "SkipsPrivate") }
+    }
+
+    /// Bundle ids of apps whose copies are never recorded.
+    var ignoredApps: Set<String> {
+        didSet {
+            defaults.set(ignoredApps.sorted(), forKey: "IgnoredApps")
+            onChange()
+        }
+    }
+
+    /// The welcome guide was closed by the person, so it does not open at launch again.
+    var guideSeen: Bool {
+        didSet { defaults.set(guideSeen, forKey: "GuideSeen") }
+    }
+
+    /// Read from the system, not saved here: the person can change it in System Settings.
+    private(set) var launchesAtLogin = false
+
     init(_ defaults: UserDefaults) {
         self.defaults = defaults
         shortcuts = defaults.data(forKey: "Shortcuts")
@@ -62,10 +101,30 @@ final class Settings {
         noNotch = defaults.string(forKey: "NoNotch").flatMap(NoNotch.init(rawValue:)) ?? .pill
         showsMenuBarIcon = defaults.object(forKey: "ShowsMenuBarIcon") as? Bool ?? false
         endsStackWhenEmpty = defaults.object(forKey: "EndsStackWhenEmpty") as? Bool ?? true
+        let count = defaults.object(forKey: "KeepAtMost") as? Int
+        retention = Retention(age: defaults.string(forKey: "KeepFor").flatMap(Retention.Age.init(rawValue:)) ?? Retention.default.age,
+                              maxCount: count.flatMap { Retention.counts.contains($0) ? $0 : nil } ?? Retention.default.maxCount)
+        skipsPrivate = defaults.object(forKey: "SkipsPrivate") as? Bool ?? true
+        ignoredApps = (defaults.stringArray(forKey: "IgnoredApps")).map(Set.init) ?? IgnoreRules.defaultApps
+        guideSeen = defaults.bool(forKey: "GuideSeen")
     }
 
     private func save(_ value: Bool, _ key: String) {
         defaults.set(value, forKey: key)
         onChange()
+    }
+
+    // MARK: Launch at login
+
+    func readLaunchAtLogin() {
+        launchesAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        if on { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
+        launchesAtLogin = on  // so that a refusal is a change, which turns the switch back
+        readLaunchAtLogin()
+        // Turned off in System Settings earlier: only the person can allow it again, there.
+        if on, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 }

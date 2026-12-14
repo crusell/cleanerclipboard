@@ -6,7 +6,7 @@
 |---|---|
 | `ClipCore` | Pure decisions, Foundation only: items and kinds, which pasteboard types to keep, ignore rules, poll rates, dedupe hashing, retention, search and ordering, stack mode, notch geometry, shortcuts |
 | `ClipStore` | The history on disk: a thin SQLite wrapper, the vault (AES-GCM with a Keychain key), blob files, thumbnails, the in-memory search index and the saved stack |
-| `CleanerClipboard` | The app: watching the pasteboard, the notch panel, pasting, stack mode, and later settings |
+| `CleanerClipboard` | The app: watching the pasteboard, the notch panel, pasting, stack mode, preview, settings, the welcome guide and updates |
 | `ClipFixture` | Copies on request for the benchmarks; not part of the app bundle |
 
 ## Watching the pasteboard
@@ -22,7 +22,16 @@ On a change it reads the type list and skips the copy when it is our own write, 
 - `HistoryView`: search over the in-memory index (recent rows until it is built), the filter row, and pages of rows fetched by id (12 for the first frame, then 50). Until the index is built, rows come from the store with the filter in SQL. The panel says "Copying is not being recorded" unless "Paste from other apps" is always allow.
 - `NotchStatus`: the closed states, a second small black window shown only for a moment: the notch widened after a copy, or the pill on a display without a notch.
 - `Paster`: writes every stored representation plus the marker type, then posts ⌘V with the key that types "v" in the current layout. Without Accessibility access it only writes, and the notch says "Copied. Press ⌘V."
-- Settings read now (their window comes later): open on hover (on), confirmation after a copy (on), display without a notch (pill), menu bar icon (off), the open shortcut (⇧⌘V).
+- `PreviewView`: Space (with an empty search field) widens the panel to 900 pt: the list on the left, the selected item on the right with its size, kind, source and age, and the actions that suit it. Files are drawn by Quick Look (`QLPreviewView`); images are drawn by the app from the unsealed data in memory, so no decrypted copy is written to disk for Quick Look; text by the app. A file that has moved or been deleted says so and cannot be pasted.
+
+## Settings, guide and updates
+
+- `Settings`: UserDefaults. General (launch at login through `SMAppService.mainApp`, the open shortcut, open on hover (on), confirmation after a copy (on), display without a notch (pill), menu bar icon (off)), History (keep for 1 month, at most 1,000 items, clear history), Stack (its shortcut, the order, end the stack when it is empty (on)), Privacy (skip private copies (on), apps never recorded: Passwords and Keychain Access), Updates. A tighter retention takes effect at once. With skipping off, only copies marked concealed are kept; transient and generated copies are always skipped.
+- `SettingsWindow`: one window, no tabs, made only when opened (menu, or ⌘, in the panel). New apps to ignore are picked from the apps that are open, so the sandbox needs no file access.
+- `ShortcutRecorder`: click a shortcut and press the keys (⌘ or ⌃ and one more modifier); Delete clears, Escape cancels. The hot keys are released while recording. A shortcut another action had moves to the new one; one another app owns is marked "In use by another app".
+- `Onboarding`: the welcome guide, at first launch and from the menu: what the app does, "Paste from other apps" (opens Privacy & Security), Accessibility (optional), the two shortcuts and Launch at login. It re-reads both settings once a second while open.
+- `Updater`: Sparkle with the appcast at `https://github.com/crusell/cleanerclipboard/releases/latest/download/appcast.xml`. Sandboxed, it installs through Sparkle's installer launcher service (`SUEnableInstallerLauncherService`) with mach lookup exceptions for `-spks` and `-spki` in the entitlements. Until `SUPublicEDKey` in `scripts/Info.plist` holds a real key (it holds `REPLACE_WITH_SPARKLE_PUBLIC_KEY`), Sparkle is not started and "Check for updates" is disabled.
+- `--check-defaults` launches with a fresh, throwaway settings domain and checks every default, that the guide is due and that both windows build.
 
 ## Stack mode
 
@@ -68,4 +77,4 @@ Still to check by hand, in a bundle signed with a real identity and opened from 
 4. What each state of "Paste from other apps" does: the first copy asks, always allow records silently, always deny records nothing.
 5. The Keychain key is made and read inside the sandbox.
 
-The updater's own sandbox settings (its installer launcher service and mach lookup exceptions) are added with the updater.
+The updater's own sandbox settings are described under Settings, guide and updates.

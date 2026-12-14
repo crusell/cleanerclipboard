@@ -21,5 +21,7 @@ let package = Package(
         .executableTarget(name: "ClipFixture", swiftSettings: [.defaultIsolation(MainActor.self)]),
         .testTarget(name: "ClipCoreTests", dependencies: ["ClipCore"]),
         .testTarget(name: "ClipStoreTests", dependencies: ["ClipStore", "ClipCore"]),
+        // Settings as saved in UserDefaults, in a throwaway domain.
+        .testTarget(name: "CleanerClipboardTests", dependencies: ["CleanerClipboard", "ClipCore"]),
     ]
 )

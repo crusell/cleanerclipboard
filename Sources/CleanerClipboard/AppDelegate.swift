@@ -1,6 +1,7 @@
 import AppKit
 import ClipCore
 import ClipStore
+import Synchronization
 
 /// An agent app: no Dock icon and no main window. The notch is the window.
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -19,14 +20,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let pauseItem = NSMenuItem(title: "Pause copying", action: #selector(togglePause), keyEquivalent: "")
     private lazy var menu = makeMenu()
-    /// The settings that change it arrive in a later phase.
-    nonisolated let retention = Retention.default
+    /// From the settings; read on the store queue after each insert.
+    nonisolated let retention = Mutex(Retention.default)
+    /// Not made for benchmarks and checks, which never look for updates.
+    private lazy var updater: Updater? = Bench.isRunning ? nil : Updater()
 
     /// Called on the store queue after each copy is stored or found already stored.
     nonisolated(unsafe) var onStored: (@Sendable (Store.Insertion, Duration) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        retention.withLock { $0 = settings.retention }
         let place = Bench.storePlace
         let store: Store
         do {
@@ -42,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   "The key that protects it is missing, so the old history was moved aside and a new one was started.")
         }
         // Retention, and the search index after it, off the main thread: launch does not wait for either.
-        let index = index, retention = retention
+        let index = index, retention = settings.retention
         Task.detached(priority: .utility) { [weak self] in
             _ = try? store.applyRetention(retention)
             if let entries = try? store.searchEntries(appName: AppNames.shared.name) { index.build(entries) }
@@ -60,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.watcher = watcher
         setUpStack(store)
         setUpNotch()
+        // Starts Sparkle's scheduled checks.
+        _ = updater
+        if !settings.guideSeen, !Bench.isRunning { showGuide() }
         Bench.launched(app: self, failed: false)
     }
 
@@ -70,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch insertion {
         case .added(let item), .existing(let item):
             index.upsert(Ranker.Entry(item, appName: item.source.flatMap(AppNames.shared.name)))
-            if case .added = insertion, let gone = try? store.applyRetention(retention) {
+            if case .added = insertion, let gone = try? store.applyRetention(retention.withLock { $0 }) {
                 index.remove(gone)
             }
             let kind = item.kind, id = item.id
@@ -136,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shortcuts, hover sensors and the menu bar icon follow the settings. Benchmarks take no shortcut and
     /// show nothing, except the idle benchmark, which measures the sensors too.
     private func applySettings() {
+        watcher?.rules.ignoredApps = settings.ignoredApps
+        watcher?.rules.skipsPrivate = settings.skipsPrivate
+        applyRetention(settings.retention)
         guard Bench.showsNotch else { return }
         if !Bench.isRunning {
             let actions: [(ShortcutAction, () -> Void)] = [
@@ -148,6 +158,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sensor.rebuild(hover: settings.opensOnHover, noNotch: settings.noNotch)
         stackChanged()
         showMenuBarIcon(settings.showsMenuBarIcon && !Bench.isRunning)
+    }
+
+    /// A tighter limit takes effect at once, off the main thread.
+    private func applyRetention(_ new: Retention) {
+        let changed = retention.withLock { old in
+            defer { old = new }
+            return old != new
+        }
+        guard changed, let store else { return }
+        let index = index
+        Task.detached(priority: .utility) { [weak self] in
+            guard let gone = try? store.applyRetention(new), !gone.isEmpty else { return }
+            index.remove(gone)
+            await MainActor.run {
+                for id in gone { self?.stack?.send(.remove(id)) }
+                self?.panel.model?.reload(keeping: self?.panel.model?.selection)
+            }
+        }
     }
 
     private func screensChanged() {
@@ -178,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onCopy = { [weak self] item in self?.copyWithoutPasting(item) }
         model.onReveal = { [weak self] item in self?.reveal(item) }
         model.onActivity = { [weak self] in self?.watcher?.noteActivity() }
+        model.onSettings = { [weak self] in self?.showSettings() }
         return model
     }
 
@@ -257,12 +286,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 
+    // MARK: Windows
+
+    @objc private func showSettings() {
+        panel.close()
+        OnboardingWindow.shared.stopFloating()
+        SettingsWindow.shared.show(SettingsActions(updater: updater, stack: stack) { [weak self] in self?.clearHistory() })
+    }
+
+    @objc private func showGuide() {
+        panel.close()
+        OnboardingWindow.shared.show(pasteboard: paster.pasteboard) { [weak self] in self?.askForAccess() }
+    }
+
+    @objc private func checkForUpdates() {
+        panel.close()
+        OnboardingWindow.shared.stopFloating()
+        updater?.check()
+    }
+
+    /// Every item and file goes; a stack that is on ends first, as its items go too.
+    private func clearHistory() {
+        guard let store else { return }
+        if stack?.isOn == true { stack?.send(.end) }
+        try? store.clear()
+        index.clear()
+    }
+
     // MARK: Menu
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         pauseItem.target = self
         menu.addItem(pauseItem)
+        menu.addItem(.separator())
+        for (title, action, key) in [("Settings…", #selector(showSettings), ","), ("Welcome Guide…", #selector(showGuide), ""),
+                                     ("Check for Updates…", #selector(checkForUpdates), "")] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            menu.addItem(item)
+        }
         menu.addItem(.separator())
         let about = NSMenuItem(title: "About CleanerClipboard", action: #selector(about), keyEquivalent: "")
         about.target = self

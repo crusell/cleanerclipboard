@@ -6,5 +6,11 @@
     <key>com.apple.security.app-sandbox</key><true/>
     <!-- Used by Sparkle only, to check for updates. -->
     <key>com.apple.security.network.client</key><true/>
+    <!-- Sparkle's installer launcher and status services, used to install an update from the sandbox. -->
+    <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+    <array>
+        <string>org.cleanerclipboard.CleanerClipboard-spks</string>
+        <string>org.cleanerclipboard.CleanerClipboard-spki</string>
+    </array>
 </dict>
 </plist>

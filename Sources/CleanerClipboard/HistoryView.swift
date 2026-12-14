@@ -23,7 +23,13 @@ final class HistoryModel {
     var filter: Filter = .all {
         didSet { if filter != oldValue { reload() } }
     }
-    var tab: PanelTab = .history
+    var tab: PanelTab = .history {
+        didSet { if tab != .history { previewing = false } }
+    }
+    /// Space widens the panel to show the selected item large.
+    var previewing = false {
+        didSet { if previewing != oldValue { onPreviewChange(previewing) } }
+    }
     /// The Stack tab.
     let stack: StackModel
     private(set) var rows: [Item] = []
@@ -48,6 +54,10 @@ final class HistoryModel {
     @ObservationIgnored var onActivity: () -> Void = {}
     /// After an item is deleted from the history.
     @ObservationIgnored var onDelete: (Int64) -> Void = { _ in }
+    /// The preview opened (true) or closed, so the panel can widen or narrow.
+    @ObservationIgnored var onPreviewChange: (Bool) -> Void = { _ in }
+    /// ⌘, opens Settings.
+    @ObservationIgnored var onSettings: () -> Void = {}
 
     init(store: Store, index: SearchIndex, notRecorded: Bool, shortcut: String?, stack: StackModel) {
         self.stack = stack
@@ -76,6 +86,7 @@ final class HistoryModel {
         } else {
             selection = rows.first?.id
         }
+        if selection == nil { previewing = false }
     }
 
     func loadMore(_ size: Int = pageSize) {
@@ -110,7 +121,16 @@ final class HistoryModel {
             onClose()
             return true
         }
+        if command, key == "," {
+            onSettings()
+            return true
+        }
         if tab == .stack { return stack.handle(event) }
+        // Space previews. With text in the search field it types a space instead, so a search can have several words.
+        if event.keyCode == 49, flags.intersection([.command, .option, .control, .shift]).isEmpty, previewing || query.isEmpty {
+            previewing = previewing ? false : selected != nil
+            return true
+        }
         switch event.keyCode {
         case 126: move(-1)
         case 125: move(1)
@@ -136,6 +156,11 @@ final class HistoryModel {
         return true
     }
 
+    /// While previewing the search field is hidden, so other keys are taken rather than beep.
+    func handlePreviewing(_ event: NSEvent) -> Bool {
+        handle(event) || previewing
+    }
+
     private static let editing: [String: Selector] = [
         "a": #selector(NSText.selectAll(_:)), "x": #selector(NSText.cut(_:)),
         "v": #selector(NSText.paste(_:)), "z": Selector(("undo:")),
@@ -149,9 +174,9 @@ final class HistoryModel {
         if next >= rows.count - 5 { loadMore() }
     }
 
-    /// Paste as plain text does nothing for an image: it has no text.
+    /// Paste as plain text does nothing for an image: it has no text. A file that has moved or been deleted cannot be pasted.
     func paste(_ item: Item, plain: Bool) {
-        guard !(plain && item.kind == .image) else { return }
+        guard !(plain && item.kind == .image), !FileCheck.isMissing(item, in: store) else { return }
         onPaste(item, plain)
     }
 
@@ -185,6 +210,11 @@ final class HistoryModel {
         return parts.joined(separator: " · ")
     }
 
+    func previewContent(of item: Item) async -> PreviewContent {
+        let store = store
+        return await Task.detached(priority: .userInitiated) { PreviewContent.read(item, from: store) }.value
+    }
+
     /// The 72 px thumbnail, read and unsealed off the main thread.
     func thumbnail(of item: Item) async -> Data? {
         let store = store
@@ -216,7 +246,20 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if model.tab == .history {
+            if model.tab == .history, model.previewing, let item = model.selected {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(spacing: 0) {
+                        list
+                        Text("Pick another item and the preview follows. Arrow keys do the same.")
+                            .font(.system(size: 12)).foregroundStyle(Color.grey)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.top, 10)
+                    }
+                    .frame(width: 300)
+                    PreviewPane(model: model, item: item)
+                }
+                .padding(.top, 8)
+                footer
+            } else if model.tab == .history {
                 search.padding(.top, 8)
                 filters.padding(.top, 10)
                 if model.notRecorded {
@@ -235,6 +278,7 @@ struct HistoryView: View {
         .foregroundStyle(.white)
         .onAppear { searching = true }
         .onChange(of: model.tab) { _, tab in searching = tab == .history }
+        .onChange(of: model.previewing) { _, previewing in searching = !previewing }
     }
 
     private var header: some View {
@@ -256,6 +300,8 @@ struct HistoryView: View {
                 } else if let shortcut = model.stack.shortcut {
                     KeyCap(shortcut)
                 }
+            } else if model.previewing {
+                Hint(key: "Space", label: "Close preview").foregroundStyle(Color.grey)
             } else if let shortcut = model.shortcut {
                 KeyCap(shortcut)
             }
@@ -329,6 +375,7 @@ struct HistoryView: View {
             Hint(key: "⌥↩", label: "Paste as plain text").opacity(model.selected?.kind == .image ? 0.4 : 1)
             Hint(key: "⌘P", label: model.selected?.pinned == true ? "Unpin" : "Pin")
             Hint(key: "⌘⌫", label: "Delete")
+            if !model.previewing, model.query.isEmpty, model.selected != nil { Hint(key: "Space", label: "Preview") }
             Spacer()
         }
         .font(.system(size: 12))

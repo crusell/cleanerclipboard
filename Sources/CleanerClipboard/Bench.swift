@@ -12,6 +12,7 @@ import CryptoKit
 ///   --bench-open                     shortcut to first frame of the panel, 200 cycles
 ///   --bench-paste [--untrusted] [--fixture <path>]   pastes each kind into ClipFixture (needs Accessibility access);
 ///                                    without it, or with --untrusted, checks the "Copied. Press ⌘V." fallback instead
+///   --check-defaults                 a first launch with a fresh settings domain: defaults, guide due, windows build
 ///   --bench-stack [--fixture <path>]  stack mode against ClipFixture: five lines pasted in each order, a copy during
 ///                                    Oldest first, the order switched halfway, and a quit with three left then a
 ///                                    relaunch (two child runs sharing a folder). Each ⌘V is stood in for: the bench
@@ -28,6 +29,13 @@ enum Bench {
     static let showsNotch = !isRunning || arguments.contains("--bench-idle")
     /// Behave as if Accessibility access were missing.
     static let pretendsUntrusted = arguments.contains("--untrusted")
+    /// A fresh, throwaway settings domain, so benchmarks and checks never read or write the person's settings.
+    nonisolated static let defaultsName = "org.cleanerclipboard.bench.\(getpid())"
+    static let defaults: UserDefaults = {
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        defaults.removePersistentDomain(forName: defaultsName)
+        return defaults
+    }()
 
     struct Place {
         let folder: URL
@@ -173,6 +181,8 @@ enum Bench {
             Task { await stackRun(app: app) }
         } else if arguments.contains("--bench-stack-resume") {
             Task { await stackResume(app: app) }
+        } else if arguments.contains("--check-defaults") {
+            checkDefaults(app: app)
         }
     }
 
@@ -185,7 +195,32 @@ enum Bench {
         let data = try! JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
         print(String(decoding: data, as: UTF8.self))
         if givenFolder == nil { try? FileManager.default.removeItem(at: scratch) }
+        UserDefaults.standard.removePersistentDomain(forName: defaultsName)
         exit(ok ? 0 : 1)
+    }
+
+    // MARK: Fresh settings
+
+    /// A first launch: every setting at its default, the guide due, and the settings window and guide both
+    /// build. Neither window is shown.
+    private static func checkDefaults(app: AppDelegate) {
+        let settings = Settings.shared
+        let checks: [String: Bool] = [
+            "shortcuts": settings.shortcuts == .defaults,
+            "hover": settings.opensOnHover,
+            "confirms_copies": settings.confirmsCopies,
+            "no_notch_pill": settings.noNotch == .pill,
+            "menu_bar_icon_off": !settings.showsMenuBarIcon,
+            "ends_stack_when_empty": settings.endsStackWhenEmpty,
+            "retention_default": settings.retention == .default,
+            "skips_private": settings.skipsPrivate,
+            "ignored_apps_default": settings.ignoredApps == IgnoreRules.defaultApps,
+            "guide_due": !settings.guideSeen,
+            "stack_off_oldest_first": app.stack?.isOn == false && app.stack?.machine.order == .oldestFirst,
+            "settings_window": SettingsWindow.make(SettingsActions(updater: nil, stack: app.stack) {}).frame.height > 100,
+            "guide_window": OnboardingWindow.make(GuideStatus(), askForAccess: {}, done: {}).frame.height > 100,
+        ]
+        finish(["check": "defaults", "results": checks], ok: checks.values.allSatisfy { $0 })
     }
 
     // MARK: Launch and idle
