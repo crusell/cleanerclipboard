@@ -41,7 +41,9 @@ final class StackController {
 
     /// At launch: a stack that was on when the app quit carries on, with its next item back on the pasteboard.
     func resume() {
-        carryOut(machine.resume())
+        let outputs = machine.resume()
+        save()
+        carryOut(outputs)
         changed()
     }
 

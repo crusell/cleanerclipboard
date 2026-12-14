@@ -187,11 +187,28 @@ import Testing
         var m = stack(.newestFirst, copies: [1, 2, 3])
         _ = m.handle(.pasteSeen)
         let saved = try JSONEncoder().encode(m)
-        let restored = try JSONDecoder().decode(StackMachine.self, from: saved)
+        var restored = try JSONDecoder().decode(StackMachine.self, from: saved)
         #expect(restored == m)
         #expect(restored.resume() == [.load(2), .showCount(2)])
-        #expect(stack().resume() == [.showCount(0)])
-        #expect(StackMachine().resume() == [])
+        var empty = stack()
+        #expect(empty.resume() == [.showCount(0)])
+        var off = StackMachine()
+        #expect(off.resume() == [])
+    }
+
+    /// Saved while the pasteboard held an unrecorded copy: resuming puts the next item back, so the first ⌘V
+    /// after relaunch consumes it and the second pastes the one after.
+    @Test func resumeClearsAForeignPasteboard() throws {
+        var m = stack(.oldestFirst, copies: [1, 2, 3])
+        _ = m.handle(.unrecordedCopy)
+        #expect(m.pasteboardIsForeign)
+        let saved = try JSONEncoder().encode(m)
+        var restored = try JSONDecoder().decode(StackMachine.self, from: saved)
+        #expect(restored.pasteboardIsForeign)
+        #expect(restored.resume() == [.load(1), .showCount(3)])
+        #expect(!restored.pasteboardIsForeign)
+        #expect(restored.handle(.pasteSeen) == [.load(2), .showCount(2)])
+        #expect(restored.handle(.pasteSeen) == [.load(3), .showCount(1)])
     }
 
     @Test func restoringInitGivesTheSameMachine() {

@@ -24,7 +24,7 @@ import Testing
         _ = machine.handle(.unrecordedCopy)
         try store.saveStack(machine)
 
-        let restored = try #require(try open().loadStack())
+        var restored = try #require(try open().loadStack())
         #expect(restored == machine)
         #expect(restored.resume() == [.load(ids[3]), .showCount(4)])
     }

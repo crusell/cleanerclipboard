@@ -95,9 +95,12 @@ public struct StackMachine: Codable, Hashable, Sendable {
     }
 
     /// At launch, for a stack that was on when the app quit: put the next item back on the pasteboard.
-    public func resume() -> [Output] {
+    /// That load replaces any unrecorded copy, so the next ⌘V consumes the item.
+    public mutating func resume() -> [Output] {
         guard isOn else { return [] }
-        return (next.map { [.load($0)] } ?? []) + [.showCount(entries.count)]
+        guard let next else { return [.showCount(entries.count)] }
+        pasteboardIsForeign = false
+        return [.load(next), .showCount(entries.count)]
     }
 
     public mutating func handle(_ input: Input) -> [Output] {
