@@ -54,7 +54,11 @@ public enum TypeFilter {
 
     /// The kind of a copy from its kept types; `text` is the plain text, used to spot a colour.
     public static func kind(of kept: [String], text: String? = nil) -> Kind {
-        switch kept.first {
+        // Image data wins over a link or a file reference that comes with it: "Copy image" in a browser adds the
+        // image's address, and some apps add a file reference to a copied picture. A TIFF next to a file reference
+        // is Finder's icon for the file, so that copy stays a file.
+        if kept.contains(png) || (kept.contains(tiff) && !kept.contains(fileURL)) { return .image }
+        return switch kept.first {
         case fileURL: .file
         case url: .link
         case png, tiff: .image

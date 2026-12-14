@@ -275,10 +275,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// The system asks; the Stack tab says why.
+    /// Adds the app to the Accessibility list and opens that list. The system prompt alone is not enough:
+    /// it is shown once per app, and it opens behind the floating guide, so the button seemed to do nothing.
     private func askForAccess() {
         panel.close()
+        OnboardingWindow.shared.stopFloating()
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        SystemSettings.openAccessibility()
     }
 
     private func reveal(_ item: Item) {

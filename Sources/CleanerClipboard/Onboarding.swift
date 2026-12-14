@@ -83,6 +83,11 @@ enum SystemSettings {
     static func openPrivacy() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") { NSWorkspace.shared.open(url) }
     }
+
+    /// The Accessibility list, where CleanerClipboard is switched on.
+    static func openAccessibility() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") { NSWorkspace.shared.open(url) }
+    }
 }
 
 private struct OnboardingView: View {
@@ -153,7 +158,7 @@ private struct OnboardingView: View {
                 .accessibilityElement(children: .combine)
             }
             Text("Change them in Settings. With a stack on, each ⌘V pastes the next thing you copied.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

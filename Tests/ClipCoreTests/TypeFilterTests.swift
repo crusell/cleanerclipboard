@@ -31,6 +31,11 @@ import Testing
         #expect(TypeFilter.kind(of: [TypeFilter.url, TypeFilter.plainText]) == .link)
         #expect(TypeFilter.kind(of: [TypeFilter.png]) == .image)
         #expect(TypeFilter.kind(of: [TypeFilter.tiff]) == .image)
+        // An image with its address (browser "Copy image") or with a file reference (some apps) is an image.
+        #expect(TypeFilter.kind(of: [TypeFilter.url, TypeFilter.tiff, TypeFilter.html]) == .image)
+        #expect(TypeFilter.kind(of: [TypeFilter.fileURL, TypeFilter.png]) == .image)
+        // Finder's file copy carries the file's icon as TIFF: still a file.
+        #expect(TypeFilter.kind(of: [TypeFilter.fileURL, TypeFilter.tiff, TypeFilter.plainText]) == .file)
         #expect(TypeFilter.kind(of: [TypeFilter.rtf, TypeFilter.plainText]) == .richText)
         #expect(TypeFilter.kind(of: [TypeFilter.html]) == .richText)
         #expect(TypeFilter.kind(of: [TypeFilter.colour]) == .colour)
