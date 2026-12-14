@@ -24,6 +24,10 @@ import Testing
     @Test func oneImageIsEnough() {
         #expect(TypeFilter.decision(for: [TypeFilter.tiff, TypeFilter.png]) == .keep([TypeFilter.png]))
         #expect(TypeFilter.decision(for: [TypeFilter.tiff]) == .keep([TypeFilter.tiff]))
+        // GIF first, as it may move; JPEG and HEIC before TIFF.
+        #expect(TypeFilter.decision(for: [TypeFilter.png, TypeFilter.gif]) == .keep([TypeFilter.gif]))
+        #expect(TypeFilter.decision(for: [TypeFilter.tiff, TypeFilter.jpeg]) == .keep([TypeFilter.jpeg]))
+        #expect(TypeFilter.decision(for: [TypeFilter.heic, TypeFilter.fileURL]) == .keep([TypeFilter.fileURL, TypeFilter.heic]))
     }
 
     @Test func kinds() {
@@ -34,6 +38,9 @@ import Testing
         // An image with its address (browser "Copy image") or with a file reference (some apps) is an image.
         #expect(TypeFilter.kind(of: [TypeFilter.url, TypeFilter.tiff, TypeFilter.html]) == .image)
         #expect(TypeFilter.kind(of: [TypeFilter.fileURL, TypeFilter.png]) == .image)
+        #expect(TypeFilter.kind(of: [TypeFilter.fileURL, TypeFilter.gif]) == .image)
+        #expect(TypeFilter.kind(of: [TypeFilter.jpeg]) == .image)
+        #expect(TypeFilter.kind(of: [TypeFilter.heic]) == .image)
         // Finder's file copy carries the file's icon as TIFF: still a file.
         #expect(TypeFilter.kind(of: [TypeFilter.fileURL, TypeFilter.tiff, TypeFilter.plainText]) == .file)
         #expect(TypeFilter.kind(of: [TypeFilter.rtf, TypeFilter.plainText]) == .richText)

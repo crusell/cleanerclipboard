@@ -144,6 +144,17 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: thumbs).isEmpty)
     }
 
+    /// A copy with a file reference before the image data, as CleanerShot makes: an image, with thumbnails.
+    @Test func imageWithAFileReferenceIsAnImage() throws {
+        let store = try open()
+        let reps = [Representation(type: TypeFilter.fileURL, data: Data("file:///tmp/shot.png".utf8)),
+                    Representation(type: TypeFilter.png, data: image(width: 300, height: 200))]
+        let item = try #require(added(try store.insert(Capture(representations: reps, source: nil))))
+        #expect(item.kind == .image && item.title == "Image, 300 × 200")
+        let thumb = try #require(store.thumbnail(of: item, pixels: 72))
+        #expect(Thumbnails.pixelSize(of: thumb).map { max($0.width, $0.height) } == 72)
+    }
+
     @Test func sealedRoundTrip() throws {
         let store = try open()
         let big = Data((0..<40_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })

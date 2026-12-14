@@ -29,10 +29,10 @@ nonisolated struct PreviewContent: Sendable {
         switch item.kind {
         case .image:
             let reps = (try? store.representations(of: item.id)) ?? []
-            guard let rep = reps.first(where: { $0.type == TypeFilter.png }) ?? reps.first(where: { $0.type == TypeFilter.tiff }) else {
+            guard let rep = reps.first(where: { TypeFilter.images.contains($0.type) }) else {
                 return PreviewContent(body: .none)
             }
-            return PreviewContent(body: .image(PreviewImage(rep.data, maxPixels: imagePixels), type: rep.type == TypeFilter.png ? "PNG" : "TIFF"))
+            return PreviewContent(body: .image(PreviewImage(rep.data, maxPixels: imagePixels), type: TypeFilter.imageName(rep.type)))
         case .file:
             let urls = FileCheck.urls(item, in: store)
             let missing = urls.isEmpty || urls.contains { !FileManager.default.fileExists(atPath: $0.path) }

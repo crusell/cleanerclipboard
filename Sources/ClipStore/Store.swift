@@ -142,7 +142,7 @@ public final class Store: @unchecked Sendable {
         let text = reps.first { $0.type == TypeFilter.plainText }.map { String(decoding: $0.data, as: UTF8.self) }
         let kind = TypeFilter.kind(of: types, text: text)
         let size = reps.reduce(0) { $0 + $1.data.count }
-        let image = reps.first { $0.type == TypeFilter.png || $0.type == TypeFilter.tiff }
+        let image = reps.first { TypeFilter.images.contains($0.type) }
         let pixels = image.flatMap { Thumbnails.pixelSize(of: $0.data) }
         var reduced = false
         if size > TypeFilter.maxItemBytes {
@@ -290,7 +290,7 @@ public final class Store: @unchecked Sendable {
         guard item.kind == .image else { return }
         let name = ItemHasher.fileName(item.hash)
         guard Thumbnails.sizes.contains(where: { !thumbs.exists("\(name)-\($0)") }),
-              let data = try? representations(of: item.id).first?.data else { return }
+              let data = try? representations(of: item.id).first(where: { TypeFilter.images.contains($0.type) })?.data else { return }
         for (px, thumb) in Thumbnails.make(data) { try? thumbs.write(thumb, name: "\(name)-\(px)") }
         // Deleted or cleared meanwhile: leave nothing behind.
         let stored = (try? lock.withLock { try db.query("SELECT 1 FROM item WHERE hash = ?", [.blob(item.hash)]) })?.isEmpty == false

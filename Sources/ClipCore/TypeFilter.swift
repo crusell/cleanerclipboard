@@ -7,6 +7,9 @@ public enum TypeFilter {
     public static let url = "public.url"
     public static let png = "public.png"
     public static let tiff = "public.tiff"
+    public static let gif = "com.compuserve.gif"
+    public static let jpeg = "public.jpeg"
+    public static let heic = "public.heic"
     public static let rtf = "public.rtf"
     public static let html = "public.html"
     public static let plainText = "public.utf8-plain-text"
@@ -23,7 +26,22 @@ public enum TypeFilter {
     ]
 
     /// The kept types, richest first.
-    public static let kept = [fileURL, url, png, tiff, rtf, html, plainText, colour]
+    public static let kept = [fileURL, url, gif, png, jpeg, heic, tiff, rtf, html, plainText, colour]
+
+    /// Image types, in the order one is chosen when a copy has several: GIF first, as it may move;
+    /// TIFF last, as it is the largest and is what Finder uses for a file's icon.
+    public static let images = [gif, png, jpeg, heic, tiff]
+
+    /// A short name for an image type, as the preview shows it.
+    public static func imageName(_ type: String) -> String {
+        switch type {
+        case gif: "GIF"
+        case png: "PNG"
+        case jpeg: "JPEG"
+        case heic: "HEIC"
+        default: "TIFF"
+        }
+    }
 
     /// Largest item stored in full. A larger image is kept as a thumbnail.
     public static let maxItemBytes = 20 * 1024 * 1024
@@ -47,8 +65,8 @@ public enum TypeFilter {
         if types.contains(ownMarker) { return .skip(.own) }
         if types.contains(where: privateMarkers.contains) { return .skip(.marked) }
         var wanted = kept.filter(types.contains)
-        // One image is enough: PNG when there is one.
-        if wanted.contains(png) { wanted.removeAll { $0 == tiff } }
+        // One image is enough: the first of `images` the copy has.
+        if let image = images.first(where: wanted.contains) { wanted.removeAll { images.contains($0) && $0 != image } }
         return wanted.isEmpty ? .skip(.unknown) : .keep(wanted)
     }
 
@@ -57,11 +75,11 @@ public enum TypeFilter {
         // Image data wins over a link or a file reference that comes with it: "Copy image" in a browser adds the
         // image's address, and some apps add a file reference to a copied picture. A TIFF next to a file reference
         // is Finder's icon for the file, so that copy stays a file.
-        if kept.contains(png) || (kept.contains(tiff) && !kept.contains(fileURL)) { return .image }
+        if kept.contains(where: { images.contains($0) && $0 != tiff }) || (kept.contains(tiff) && !kept.contains(fileURL)) { return .image }
         return switch kept.first {
         case fileURL: .file
         case url: .link
-        case png, tiff: .image
+        case gif, png, jpeg, heic, tiff: .image
         case rtf, html: .richText
         case colour: .colour
         default: text.flatMap(Colour.init(parsing:)) != nil ? .colour : .text
