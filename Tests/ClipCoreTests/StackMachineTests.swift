@@ -193,4 +193,18 @@ import Testing
         #expect(stack().resume() == [.showCount(0)])
         #expect(StackMachine().resume() == [])
     }
+
+    @Test func restoringInitGivesTheSameMachine() {
+        var m = stack(.newestFirst, copies: [1, 2, 3], endsWhenEmpty: false)
+        _ = m.handle(.pasteSeen)
+        _ = m.handle(.unrecordedCopy)
+        let restored = StackMachine(isOn: m.isOn, order: m.order, entries: m.entries, lastPasted: m.lastPasted,
+                                    pasteboardIsForeign: m.pasteboardIsForeign, endsWhenEmpty: m.endsWhenEmpty)
+        #expect(restored == m)
+    }
+
+    @Test func restoringAMachineThatIsOffKeepsNoEntries() {
+        let m = StackMachine(isOn: false, order: .oldestFirst, entries: [1], lastPasted: 1, pasteboardIsForeign: true, endsWhenEmpty: true)
+        #expect(m == StackMachine())
+    }
 }

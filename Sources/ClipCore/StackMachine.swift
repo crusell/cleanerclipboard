@@ -60,6 +60,16 @@ public struct StackMachine: Codable, Hashable, Sendable {
         self.endsWhenEmpty = endsWhenEmpty
     }
 
+    /// A machine as it was saved.
+    public init(isOn: Bool, order: StackOrder, entries: [Int64], lastPasted: Int64?, pasteboardIsForeign: Bool, endsWhenEmpty: Bool) {
+        self.isOn = isOn
+        self.order = order
+        self.entries = isOn ? entries : []
+        self.lastPasted = isOn ? lastPasted : nil
+        self.pasteboardIsForeign = isOn && pasteboardIsForeign
+        self.endsWhenEmpty = endsWhenEmpty
+    }
+
     /// The item the next ⌘V pastes.
     public var next: Int64? {
         order == .oldestFirst ? entries.first : entries.last

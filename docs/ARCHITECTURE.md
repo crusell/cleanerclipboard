@@ -1,0 +1,53 @@
+# Architecture
+
+## Targets
+
+| Target | Role |
+|---|---|
+| `ClipCore` | Pure decisions, Foundation only: items and kinds, which pasteboard types to keep, ignore rules, poll rates, dedupe hashing, retention, search and ordering, stack mode, notch geometry, shortcuts |
+| `ClipStore` | The history on disk: a thin SQLite wrapper, the vault (AES-GCM with a Keychain key), blob files, thumbnails, the in-memory search index and the saved stack |
+| `CleanerClipboard` | The app: watching the pasteboard, and later the notch panel, pasting and settings |
+| `ClipFixture` | Copies on request for the benchmarks; not part of the app bundle |
+
+## Watching the pasteboard
+
+The pasteboard posts no notification, so `Watcher` reads its change count, which reads no content. It polls every 500 ms (250 ms leeway) when idle, every 250 ms for 60 s after a change or a key press in the panel, and every 100 ms while a stack is on. It stops while the screen is locked or asleep.
+
+On a change it reads the type list and skips the copy when it is our own write, when copying is paused, when the app in front is ignored (Passwords and Keychain Access by default), or when it carries a concealed, transient or generated marker. Otherwise it reads the kept types on a background queue and hands them to the store. When "Paste from other apps" is set to deny, nothing is read.
+
+## Storage
+
+`~/Library/Application Support/CleanerClipboard/` (inside the container when sandboxed), excluded from Time Machine, files mode 0600:
+
+- `history.sqlite` (WAL): tables `item`, `rep`, `stack`, `stack_item` and `meta`. Schema changes go through numbered migrations and `PRAGMA user_version`.
+- `blobs/<keyed hash>`: representations over 16 KB.
+- `thumbs/<keyed hash>-72.heic` and `-144.heic`: image thumbnails.
+
+Titles, plain text, representations, blobs and thumbnails are sealed with AES-GCM. Kind, dates, size, pinned and source app stay in the clear, so retention and filters need no key. A random 256-bit key is made at first launch and kept in the Keychain (this device only, not synced); HKDF derives one key for sealing and one for the dedupe HMAC. If the key is missing or cannot open the store, the old folder is moved aside, the person is told once, and an empty history starts. A new key is never made over old data.
+
+Dedupe uses the keyed hash of the kept representations: copying something already stored moves it to the top. Retention runs at launch and after each insert; pinned items and items waiting in a stack are kept. Clear history deletes every row and file and compacts the database.
+
+Search runs over an in-memory index of titles and the first 2 KB of text, built off the main thread after launch. Nothing searchable is written to disk in the clear.
+
+A stack is saved on every change and restored at launch.
+
+## Sandbox
+
+Decision: **sandboxed**, with the network client entitlement for updates (`scripts/CleanerClipboard.entitlements`). Final once the hand checks below are done; if posting ⌘V or the key tap fails there, the sandbox is dropped and the README says so.
+
+Evidence, 2026-12-14, ad-hoc signed bundle from `scripts/bundle.sh`, `--check-sandbox`:
+
+- The app runs sandboxed: its home and Application Support are inside `~/Library/Containers/org.cleanerclipboard.CleanerClipboard`.
+- `CGPreflightPostEventAccess` and `CGPreflightListenEventAccess` answer true, and both a listen-only and an active key tap for key down can be created inside the sandbox. This run was started from a terminal that holds Accessibility and Input Monitoring, and macOS credits grants to the app that started a process, so this shows the sandbox does not block either call; it does not show that the app's own grant is enough.
+- "Paste from other apps" read as always allow in that run, for the same reason.
+- `--bench-capture` (run outside the bundle) stored text, rich text, a 10 MB image, a file and a link from the fixture and skipped a concealed copy.
+
+Still to check by hand, in a bundle signed with a real identity and opened from Finder:
+
+1. After the Accessibility grant, a posted ⌘V reaches the app in front (3.7 a).
+2. The key tap of stack mode can be created with only the app's own grant (3.7 b).
+3. Files copied in Finder can be pasted back after quitting and reopening (3.7 c). If only this fails, the sandbox stays and copied files are offered only until the app quits.
+4. What each state of "Paste from other apps" does: the first copy asks, always allow records silently, always deny records nothing.
+5. The Keychain key is made and read inside the sandbox.
+
+The updater's own sandbox settings (its installer launcher service and mach lookup exceptions) are added with the updater.
