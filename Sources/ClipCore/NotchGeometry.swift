@@ -64,7 +64,8 @@ public struct NotchGeometry: Equatable, Sendable {
 
     /// The open panel: flush with the top under a notch, hanging just below the edge without one.
     public func panel(width: CGFloat = panelWidth, height: CGFloat) -> CGRect {
-        let size = CGSize(width: min(width, screen.width), height: min(height, screen.height))
+        let maxHeight = notch == nil ? screen.height - Self.panelDrop : screen.height
+        let size = CGSize(width: min(width, screen.width), height: min(height, maxHeight))
         guard let notch else { return centred(size, top: Self.panelDrop) }
         return CGRect(x: notch.midX - size.width / 2, y: screen.maxY - size.height, width: size.width, height: size.height)
     }

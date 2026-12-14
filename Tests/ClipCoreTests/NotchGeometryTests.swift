@@ -54,7 +54,9 @@ let external = ScreenInfo(frame: CGRect(x: 1512, y: 200, width: 2560, height: 14
 
     @Test func panelFitsASmallScreen() {
         let g = NotchGeometry(ScreenInfo(frame: CGRect(x: 0, y: 0, width: 600, height: 400)))
-        #expect(g.panel(height: 548).width == 600)
-        #expect(g.panel(height: 548).height == 400)
+        let panel = g.panel(height: 548)
+        #expect(panel.width == 600)
+        #expect(panel.height == 400 - NotchGeometry.panelDrop)
+        #expect(g.screen.contains(panel))
     }
 }

@@ -59,4 +59,25 @@ import Testing
         let e = Ranker.Entry(item(9, .text, "aaa", text: long), appName: nil)
         #expect(Ranker.rank([e], query: "needle") == [])
     }
+
+    /// The plan's budget is p95 under 8 ms at 10,000 items in a release build (`--bench-search`).
+    /// Debug test builds are slower, so this bound only catches a search that is far off it.
+    @Test func searchesTenThousandItemsQuickly() {
+        let words = ["lime", "notch", "café", "report", "invoice", "stack", "pebble", "orbit", "the", "and", "meeting", "budget",
+                     "about", "because", "would", "people", "number", "between", "through", "company", "should", "write"]
+        let many = (0..<10_000).map { i -> Ranker.Entry in
+            let text = (0..<330).map { words[($0 * 7 + $0 / 5 + i) % words.count] }.joined(separator: " ")
+            return Ranker.Entry(id: Int64(i), kind: .text, pinned: false, lastUsed: t0.addingTimeInterval(Double(i)),
+                                fields: ["Item \(i)", String(text.prefix(Ranker.textPrefix))])
+        }
+        let clock = ContinuousClock()
+        var slowest = Duration.zero
+        for query in ["z", "zebra", "lime notch", "CAFE", "pebble orbit invoice"] {
+            var result: [Int64] = []
+            let elapsed = clock.measure { result = Ranker.rank(many, query: query) }
+            slowest = max(slowest, elapsed)
+            #expect(query.hasPrefix("z") ? result.isEmpty : result.count == 10_000)
+        }
+        #expect(slowest < .milliseconds(150), "slowest query took \(slowest)")
+    }
 }

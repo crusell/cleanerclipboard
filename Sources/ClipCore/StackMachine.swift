@@ -24,6 +24,9 @@ public struct StackMachine: Codable, Hashable, Sendable {
         case end
         /// A copy was recorded as this history item.
         case copied(Int64)
+        /// A copy that was not recorded (private, from an ignored app, or while paused) took the pasteboard.
+        /// The next ⌘V pastes it, so that paste does not consume the stack; the next item goes back after it.
+        case unrecordedCopy
         /// A ⌘V was seen in another app (and it has had time to read the pasteboard).
         case pasteSeen
         /// An item was pasted from the history panel. Its ⌘V is ours and must be sent as this, not as `pasteSeen`.
@@ -47,6 +50,8 @@ public struct StackMachine: Codable, Hashable, Sendable {
     public private(set) var order: StackOrder
     public private(set) var entries: [Int64] = []
     public private(set) var lastPasted: Int64?
+    /// The pasteboard holds an unrecorded copy rather than the next item.
+    public private(set) var pasteboardIsForeign = false
     /// The setting "End the stack when it is empty".
     public var endsWhenEmpty: Bool
 
@@ -73,12 +78,20 @@ public struct StackMachine: Codable, Hashable, Sendable {
     }
 
     public mutating func handle(_ input: Input) -> [Output] {
+        let outputs = step(input)
+        // Any load puts the next item (or the kept one, at the end) back on the pasteboard.
+        if outputs.contains(where: { if case .load = $0 { true } else { false } }) { pasteboardIsForeign = false }
+        return outputs
+    }
+
+    private mutating func step(_ input: Input) -> [Output] {
         switch input {
         case .start:
             guard !isOn else { return [] }
             isOn = true
             entries = []
             lastPasted = nil
+            pasteboardIsForeign = false
             return [.showCount(0)]
 
         case .end:
@@ -91,12 +104,21 @@ public struct StackMachine: Codable, Hashable, Sendable {
         case .copied(let id):
             guard isOn else { return [] }
             entries.append(id)
+            // The copy itself is on the pasteboard, and it or the restored oldest is next.
+            pasteboardIsForeign = false
             // The copy is on the pasteboard; when it is not next, the next one goes back.
             let restore: [Output] = order == .oldestFirst && entries.count > 1 ? [.load(entries[0])] : []
             return restore + [.showCount(entries.count)]
 
+        case .unrecordedCopy:
+            guard isOn else { return [] }
+            pasteboardIsForeign = true
+            return []
+
         case .pasteSeen:
             guard isOn, let pasted = next else { return [] }
+            // The unrecorded copy was pasted, not the stack's next item.
+            if pasteboardIsForeign { return [.load(pasted)] }
             if order == .oldestFirst { entries.removeFirst() } else { entries.removeLast() }
             lastPasted = pasted
             if let next { return [.load(next), .showCount(entries.count)] }
@@ -142,5 +164,6 @@ public struct StackMachine: Codable, Hashable, Sendable {
         isOn = false
         entries = []
         lastPasted = nil
+        pasteboardIsForeign = false
     }
 }

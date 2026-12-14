@@ -92,6 +92,28 @@ import Testing
         #expect(m.lastPasted == 1)
     }
 
+    /// A private copy, a copy from an ignored app or one made while paused is pasted once, then the stack carries on.
+    @Test func unrecordedCopyIsPastedWithoutConsumingTheStack() {
+        var m = stack(copies: [1, 2])
+        #expect(m.handle(.unrecordedCopy) == [])
+        #expect(m.handle(.pasteSeen) == [.load(1)])
+        #expect(m.entries == [1, 2] && m.lastPasted == nil)
+        #expect(m.handle(.pasteSeen) == [.load(2), .showCount(1)])
+    }
+
+    @Test func recordedCopyAfterAnUnrecordedOneRestoresTheStack() {
+        var m = stack(.newestFirst, copies: [1])
+        _ = m.handle(.unrecordedCopy)
+        #expect(m.handle(.copied(2)) == [.showCount(2)])
+        #expect(m.handle(.pasteSeen) == [.load(1), .showCount(1)])
+    }
+
+    @Test func unrecordedCopyIsIgnoredWhileOff() {
+        var m = StackMachine()
+        #expect(m.handle(.unrecordedCopy) == [])
+        #expect(!m.pasteboardIsForeign)
+    }
+
     @Test func historyPasteDoesNotConsumeTheStack() {
         var m = stack(.newestFirst, copies: [1, 2])
         #expect(m.handle(.historyPasted) == [.load(2)])
