@@ -4,7 +4,7 @@ Releases are signed with Developer ID, notarised and built on a maintainer's Mac
 
 ## One-time setup
 
-0. The Sparkle update key (EdDSA) in the login keychain, account `cleanerclipboard`, made once with `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account cleanerclipboard`. Put its public half in `SUPublicEDKey` in `scripts/Info.plist`, which holds the placeholder `REPLACE_WITH_SPARKLE_PUBLIC_KEY` until then; `release.sh` refuses a full release while it does, and the app does not start Sparkle. Back the key up with `generate_keys --account cleanerclipboard -x ~/Documents/cleanerclipboard-sparkle.key` (outside the repo, never commit it) and keep the file somewhere safe, such as a password manager. It is needed for every update; without it no installed copy can be updated.
+0. The Sparkle update key (EdDSA) in the login keychain, account `cleanerclipboard`, made once with `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account cleanerclipboard`. Its public half is `SUPublicEDKey` in `scripts/Info.plist` (made 2026-12-14). `release.sh` refuses a full release while that holds the placeholder `REPLACE_WITH_SPARKLE_PUBLIC_KEY`, and the app then does not start Sparkle. Back the key up with `generate_keys --account cleanerclipboard -x ~/Documents/cleanerclipboard-sparkle.key` (outside the repo, never commit it) and keep the file somewhere safe, such as a password manager. It is needed for every update; without it no installed copy can be updated.
 
 1. A **Developer ID Application** certificate (team `W6GD3S4634`) in the login keychain.
 2. Notarisation credentials stored in the keychain, using an app-specific password from account.apple.com:
