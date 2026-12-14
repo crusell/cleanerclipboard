@@ -6,7 +6,9 @@ import CryptoKit
 /// Hidden flags that measure the real app, print one JSON line and exit.
 ///   --check-sandbox
 ///   --bench-launch [--no-keychain]   median of 10 warm launches, each a child run with --bench-launch-once
-///   --bench-idle <seconds>
+///   --bench-idle <seconds> [--open-panel] [--items <n> [--images <m>]]   CPU, wake-ups and memory at idle; with
+///                                    --open-panel, memory with the panel open. --items first fills a throwaway
+///                                    history with n items (m of them images), then measures a child run on it
 ///   --bench-capture [--fixture <path to ClipFixture>]
 ///   --bench-search
 ///   --bench-open                     shortcut to first frame of the panel, 200 cycles
@@ -93,6 +95,61 @@ enum Bench {
                 "keychain": !arguments.contains("--no-keychain")], ok: median < 100)
     }
 
+    /// Before AppKit starts: with --items, fills a throwaway history, then runs the same benchmark as a child on
+    /// it, so the filling costs the measured process nothing. Passes the child's line and exit status through.
+    static func benchSeeded() {
+        guard givenFolder == nil, let items = argument(after: "--items").flatMap(Int.init) else { return }
+        let images = argument(after: "--images").flatMap(Int.init) ?? 0
+        do {
+            // The key a child run uses for a folder it was handed.
+            let store = try Store.open(folder: scratch, keys: MemoryKeyStore(key: Data(repeating: 1, count: Vault.keyBytes)))
+            for i in 0..<items {
+                // Images spread through the history, so the first rows of the panel show some.
+                let reps = (i * images) % items < images ? [Representation(type: TypeFilter.png, data: seedImage(i))]
+                    : [Representation(type: TypeFilter.plainText, data: Data("Bench item \(i): \(String(repeating: "text ", count: i % 40))".utf8))]
+                _ = try store.insert(Capture(representations: reps, source: "com.example.bench"), now: .now - Double(items - i))
+            }
+        } catch {
+            finish(["error": "could not fill the history: \(error)"], ok: false)
+        }
+        var childArguments: [String] = [], skip = false
+        for argument in arguments.dropFirst() {
+            if skip { skip = false; continue }
+            if argument == "--items" || argument == "--images" { skip = true; continue }
+            childArguments.append(argument)
+        }
+        let child = Process(), output = Pipe()
+        child.executableURL = Bundle.main.executableURL
+        child.arguments = childArguments + ["--bench-folder", scratch.path]
+        child.standardOutput = output
+        do { try child.run() } catch { finish(["error": "\(error)"], ok: false) }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        guard var line = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            finish(["error": String(decoding: data, as: UTF8.self)], ok: false)
+        }
+        line["items"] = items
+        line["images"] = images
+        finish(line, ok: child.terminationStatus == 0)
+    }
+
+    /// A 640 by 480 PNG, different for each i.
+    private static func seedImage(_ i: Int) -> Data {
+        let width = 640, height = 480
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return Data() }
+        let hue = CGFloat(i % 200) / 200
+        let colours = [NSColor(hue: hue, saturation: 0.7, brightness: 0.9, alpha: 1).cgColor,
+                       NSColor(hue: 1 - hue, saturation: 0.5, brightness: 0.3, alpha: 1).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colours, locations: nil) {
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+        }
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 20 + i % 540, y: 20 + (i * 7) % 380, width: 60, height: 60))
+        guard let image = context.makeImage() else { return Data() }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) ?? Data()
+    }
+
     /// Before AppKit starts: --bench-stack runs the app twice on one folder, the second time as a relaunch.
     static func benchStack() {
         guard arguments.contains("--bench-stack") else { return }
@@ -168,7 +225,7 @@ enum Bench {
         if arguments.contains("--bench-launch-once") {
             finish(["bench": "launch-once", "ms": Date.now.timeIntervalSince(processStart()) * 1000, "keychain": arguments.contains("--keychain")])
         } else if let seconds = argument(after: "--bench-idle").flatMap(Double.init) {
-            Task { await idle(seconds: seconds) }
+            Task { await idle(seconds: seconds, app: app) }
         } else if arguments.contains("--bench-capture") {
             Task { await capture(app: app) }
         } else if arguments.contains("--bench-search") {
@@ -242,8 +299,17 @@ enum Bench {
         return info
     }
 
-    private static func idle(seconds: Double) async {
-        try? await Task.sleep(for: .seconds(5))  // let launching settle
+    private static func idle(seconds: Double, app: AppDelegate) async {
+        try? await Task.sleep(for: .seconds(5))  // let launching and the index build settle
+        let items = (try? app.store?.count) ?? 0
+        if arguments.contains("--open-panel") {
+            guard let screen = NSScreen.main ?? NSScreen.screens.first else { finish(["bench": "panel", "error": "no display"], ok: false) }
+            app.panel.open(on: screen)
+            try? await Task.sleep(for: .seconds(seconds))
+            let footprint = Double(usage().ri_phys_footprint) / 1_048_576
+            let open = app.panel.isOpen
+            finish(["bench": "panel", "footprint_mb": footprint, "stored": items, "open": open], ok: open && footprint < 45)
+        }
         let a = usage()
         try? await Task.sleep(for: .seconds(seconds))
         let b = usage()
@@ -255,9 +321,10 @@ enum Bench {
         let percent = cpu / seconds * 100, perSecond = wakeups / seconds
         // No stack is on, so no key tap may exist: neither ours nor any other this process owns.
         let taps = ownEventTaps()
+        let footprint = Double(b.ri_phys_footprint) / 1_048_576
         finish(["bench": "idle", "seconds": seconds, "cpu_percent": percent, "wakeups_per_second": perSecond,
-                "footprint_mb": Double(b.ri_phys_footprint) / 1_048_576, "event_taps": taps],
-               ok: percent < 0.1 && perSecond <= 3 && taps == 0)
+                "footprint_mb": footprint, "event_taps": taps, "stored": items],
+               ok: percent < 0.1 && perSecond <= 3 && taps == 0 && footprint < 20)
     }
 
     /// Event taps in the system that this process owns.
@@ -296,7 +363,10 @@ enum Bench {
             let before = results.count
             commands.fileHandleForWriting.write(Data((command + "\n").utf8))
             let start = ContinuousClock.now
-            while results.count == before, ContinuousClock.now - start < .seconds(5) { try? await Task.sleep(for: .milliseconds(5)) }
+            // The first wait includes the fixture starting up, which takes seconds on a busy Mac. Times are from
+            // the change being seen, so the wait does not count.
+            let wait: Duration = command == expected[0].0 ? .seconds(30) : .seconds(5)
+            while results.count == before, ContinuousClock.now - start < wait { try? await Task.sleep(for: .milliseconds(5)) }
             if command == "concealed" {
                 try? await Task.sleep(for: .seconds(1))
                 if !results.marked { failures.append("concealed copy was not skipped") }
@@ -341,7 +411,7 @@ enum Bench {
             let store = try Store.open(folder: folder, keys: MemoryKeyStore())
             let words = ["invoice", "meeting", "release", "notch", "password", "colour", "stack", "budget", "draft", "london",
                          "paris", "quarterly", "report", "swift", "pasteboard", "history", "garden", "recipe", "flight", "number"]
-            let sources = ["com.apple.Safari", "com.apple.TextEdit", "com.apple.Notes", "com.apple.dt.Xcode", "com.apple.mail", "com.example.missing"]
+            let sources = ["com.apple.finder", "com.apple.systempreferences", "com.apple.keychainaccess", "com.apple.Passwords", "com.example.missing"]
             var generator = SystemRandomNumberGenerator()
             for i in 0..<10_000 {
                 let count = Int.random(in: 3...60, using: &generator)
@@ -417,7 +487,8 @@ enum Bench {
         let png = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?
             .representation(using: .png, properties: [:]) ?? Data()
-        let file = FileManager.default.temporaryDirectory.appending(path: "CleanerClipboard bench \(stamp).txt")
+        // In the throwaway folder, which is removed at the end.
+        let file = scratch.appending(path: "CleanerClipboard bench \(stamp).txt")
         try? Data("bench".utf8).write(to: file)
         return [
             ("text", capture([(TypeFilter.plainText, Data("Bench text \(stamp)".utf8))])),

@@ -78,3 +78,10 @@ Still to check by hand, in a bundle signed with a real identity and opened from 
 5. The Keychain key is made and read inside the sandbox.
 
 The updater's own sandbox settings are described under Settings, guide and updates.
+
+## Performance and release
+
+- `Bench` flags measure the real app and print one JSON line each; `scripts/measure.sh` runs them all and `scripts/perf-gate.sh` builds the release, measures it and writes [performance results](perf-results.md) through `scripts/tools/perf_gate.py`. A row that needs a grant is reported as skipped without it, never as passed.
+- `--bench-idle` with `--items 1000 --images 200` first fills a throwaway history, then measures a child run on it, so memory is measured with a full history. `--open-panel` measures memory with the panel open.
+- The sandbox keeps the bundled app from starting `ClipFixture`, so capture, paste and stack mode are measured with the same release build outside the bundle.
+- `scripts/release.sh` builds a universal app signed with Developer ID and the hardened runtime, notarises and staples it, and writes the DMG, the zip and the Sparkle `appcast.xml`. See [Releasing](RELEASING.md).

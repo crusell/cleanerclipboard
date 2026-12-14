@@ -20,6 +20,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 cp scripts/Info.plist "$APP/Contents/Info.plist"
 cp design/icon/AppIcon.icns "$APP/Contents/Resources/"
 cp "$BIN/CleanerClipboard" "$APP/Contents/MacOS/"
+# Local symbols are only for debugging; the dSYM next to the build keeps them. Halves the binary.
+strip -x "$APP/Contents/MacOS/CleanerClipboard"
 # ditto keeps the framework's symlinks, which its signature depends on.
 SPARKLE=.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
 ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
