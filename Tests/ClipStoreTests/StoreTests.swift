@@ -20,6 +20,28 @@ import Testing
         #expect(try store.item(item.id) == item)
     }
 
+    /// A long text keeps only its start in the row; pasting as plain text gets the whole of it back.
+    @Test func longTextKeepsItsStartInTheRow() throws {
+        let store = try open()
+        let long = String(repeating: "word ", count: 20_000)
+        let item = try #require(added(try store.insert(text(long))))
+        let row = try store.db.query("SELECT length(plain) FROM item WHERE id = ?", [.int(item.id)]).first?.first?.int ?? 0
+        #expect(row < Int64(Store.inlineLimit))
+        let reread = try store.item(item.id)
+        #expect(item.plainText?.count == Ranker.textPrefix && reread?.plainText?.count == Ranker.textPrefix)
+        #expect(try store.plainText(of: item.id) == long)
+        let file = try #require(added(try store.insert(Capture(representations: [Representation(type: TypeFilter.fileURL, data: Data("file:///Users/me/a.txt".utf8))], source: nil))))
+        #expect(try store.plainText(of: file.id) == "/Users/me/a.txt")
+    }
+
+    @Test func searchEntriesLookUpEachAppOnce() throws {
+        let store = try open()
+        for i in 0..<20 { _ = try store.insert(text("item \(i)", source: i.isMultiple(of: 2) ? "com.example.a" : "com.example.b")) }
+        var asked: [String] = []
+        let entries = try store.searchEntries { asked.append($0); return "App \($0.suffix(1))" }
+        #expect(entries.count == 20 && asked.sorted() == ["com.example.a", "com.example.b"])
+    }
+
     @Test func dedupeMovesTheOldItemToTheTop() throws {
         let store = try open()
         let first = try #require(added(try store.insert(text("same"), now: now)))

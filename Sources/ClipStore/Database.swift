@@ -47,20 +47,25 @@ final class Database {
     /// Runs a statement and returns its rows.
     @discardableResult
     func query(_ sql: String, _ values: [Value] = []) throws -> [[Value]] {
+        var rows: [[Value]] = []
+        try each(sql, values) { rows.append($0) }
+        return rows
+    }
+
+    /// Runs a statement and hands over its rows one at a time, so they are never all in memory.
+    func each(_ sql: String, _ values: [Value] = [], _ body: ([Value]) throws -> Void) throws {
         let statement = try prepare(sql)
         defer {
             sqlite3_reset(statement)
             sqlite3_clear_bindings(statement)
         }
         for (i, value) in values.enumerated() { try bind(value, at: Int32(i + 1), in: statement) }
-        var rows: [[Value]] = []
         while true {
             let code = sqlite3_step(statement)
             if code == SQLITE_DONE { break }
             guard code == SQLITE_ROW else { throw failure(code) }
-            rows.append((0..<sqlite3_column_count(statement)).map { column(Int32($0), of: statement) })
+            try body((0..<sqlite3_column_count(statement)).map { column(Int32($0), of: statement) })
         }
-        return rows
     }
 
     var lastInsertID: Int64 { sqlite3_last_insert_rowid(handle) }

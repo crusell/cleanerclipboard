@@ -5,8 +5,9 @@ import ClipStore
 /// Notices copies. The pasteboard posts no notification, so its change count (one cheap call that reads no
 /// content) is polled at the rate `PollSchedule` gives, and not at all while the screen is locked or asleep.
 /// On a change it reads the type list, applies the ignore rules, and reads the kept types off the main thread.
+/// A read is dropped if the pasteboard changed after the decision: the next tick judges the new copy itself.
 final class Watcher {
-    /// Called on the capture queue, never the main thread, with the moment the change was seen.
+    /// Called on the store queue, never the main thread, with the moment the change was seen.
     typealias Handler = @Sendable (Capture, ContinuousClock.Instant) -> Void
 
     var rules = IgnoreRules()
@@ -18,7 +19,9 @@ final class Watcher {
 
     private let pasteboard: NSPasteboard
     private let handler: Handler
-    private let queue = DispatchQueue(label: "org.cleanerclipboard.capture", qos: .userInitiated)
+    /// Reads only, so a slow insert never delays a read.
+    private let readQueue = DispatchQueue(label: "org.cleanerclipboard.read", qos: .userInitiated)
+    private let storeQueue = DispatchQueue(label: "org.cleanerclipboard.store", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     private var interval: PollSchedule.Interval?
     private var lastCount: Int
@@ -97,11 +100,12 @@ final class Watcher {
             onSkip(reason)
         case .keep(let wanted):
             let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            let board = UncheckedPasteboard(pasteboard), handler = handler
-            queue.async {
+            let board = UncheckedPasteboard(pasteboard), handler = handler, storeQueue = storeQueue
+            readQueue.async {
+                guard board.value.changeCount == count else { return }
                 let reps = Self.read(wanted, from: board.value)
-                guard !reps.isEmpty else { return }
-                handler(Capture(representations: reps, source: source), seen)
+                guard board.value.changeCount == count, !reps.isEmpty else { return }
+                storeQueue.async { handler(Capture(representations: reps, source: source), seen) }
             }
         }
     }
@@ -130,7 +134,7 @@ final class Watcher {
     }
 }
 
-/// The pasteboard is read on the capture queue while the main thread only reads its change count.
+/// The pasteboard is read on the read queue while the main thread only reads its change count.
 nonisolated private struct UncheckedPasteboard: @unchecked Sendable {
     let value: NSPasteboard
     init(_ value: NSPasteboard) { self.value = value }

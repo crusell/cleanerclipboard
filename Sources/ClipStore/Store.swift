@@ -170,7 +170,9 @@ public final class Store: @unchecked Sendable {
             }
         }
         let sealedTitle = try vault.seal(title)
-        let sealedPlain = try plain.map { try vault.seal($0) }
+        // Only the start of the text is kept in the row; the whole of it is in the representations.
+        let plainStart = plain.map(Self.start)
+        let sealedPlain = try plainStart.map { try vault.seal($0) }
         let byteSize = reps.reduce(0) { $0 + $1.data.count }
 
         return try lock.withLock {
@@ -187,7 +189,7 @@ public final class Store: @unchecked Sendable {
                                  [.int(id), .int(Int64(ord)), .text(row.type), row.data.map { .blob($0) } ?? .null, row.blob.map { .text($0) } ?? .null])
                 }
                 return .added(Item(id: id, kind: kind, created: now, lastUsed: now, source: capture.source, hash: hash,
-                                   byteSize: byteSize, pinned: false, title: title, plainText: plain))
+                                   byteSize: byteSize, pinned: false, title: title, plainText: plainStart))
             }
         }
     }
@@ -199,6 +201,11 @@ public final class Store: @unchecked Sendable {
             try db.query("UPDATE item SET last_used = ? WHERE id = ?", [.double(now.timeIntervalSince1970), .int(id)])
             return try fetch(where: "id = ?", [.int(id)]).first
         }
+    }
+
+    /// The start of a text: what search and the row need, small enough for the row.
+    static func start(_ text: String) -> String {
+        text.utf8.count > Ranker.textPrefix ? String(text.prefix(Ranker.textPrefix)) : text
     }
 
     /// The row's line and what "paste as plain text" writes.
@@ -254,29 +261,48 @@ public final class Store: @unchecked Sendable {
         }
     }
 
+    /// The whole of what "paste as plain text" writes, rebuilt from the representations; nil for an image.
+    public func plainText(of id: Int64) throws -> String? {
+        guard let kind = try lock.withLock({ try db.query("SELECT kind FROM item WHERE id = ?", [.int(id)]).first?.first?.text })
+            .flatMap(Kind.init(rawValue:)) else { throw Failure.unknownItem }
+        let reps = try representations(of: id)
+        let text = reps.first { $0.type == TypeFilter.plainText }.map { String(decoding: $0.data, as: UTF8.self) }
+        return Self.describe(kind: kind, reps: reps, text: text, pixels: nil, reduced: false).1
+    }
+
     /// The HEIC thumbnail of an image, 72 or 144 px on its longest side.
     public func thumbnail(of item: Item, pixels: Int) -> Data? {
         try? thumbs.read("\(ItemHasher.fileName(item.hash))-\(pixels)")
     }
 
-    /// What the search index holds: titles and the start of the text, unsealed.
+    /// What the search index holds: titles and the start of the text, unsealed. App names are looked up
+    /// once per source app, outside the lock, and rows are read one at a time.
     public func searchEntries(appName: (String) -> String? = { _ in nil }) throws -> [Ranker.Entry] {
-        try lock.withLock { try fetch(where: "1", [], textPrefix: Ranker.textPrefix) }
-            .map { Ranker.Entry($0, appName: $0.source.flatMap(appName)) }
+        let sources = try lock.withLock { try db.query("SELECT DISTINCT source FROM item WHERE source IS NOT NULL").compactMap { $0[0].text } }
+        var names: [String: String] = [:]
+        for source in sources { names[source] = appName(source) }
+        return try lock.withLock {
+            var entries: [Ranker.Entry] = []
+            try db.each(Self.select + "ORDER BY pinned DESC, last_used DESC, id DESC") { row in
+                let item = try self.item(from: row)
+                entries.append(Ranker.Entry(item, appName: item.source.flatMap { names[$0] }))
+            }
+            return entries
+        }
     }
 
-    private func fetch(where condition: String, _ values: [Database.Value], limit: Int = -1, offset: Int = 0, textPrefix: Int? = nil) throws -> [Item] {
-        try db.query("""
-            SELECT id, kind, created, last_used, source, hash, byte_size, pinned, title, plain FROM item
-            WHERE \(condition) ORDER BY pinned DESC, last_used DESC, id DESC LIMIT ? OFFSET ?
-            """, values + [.int(Int64(limit)), .int(Int64(offset))]).map { row in
-            var plain = try row[9].blob.map(vault.openString)
-            if let textPrefix, let text = plain, text.utf8.count > textPrefix { plain = String(text.prefix(textPrefix)) }
-            return Item(id: row[0].int ?? 0, kind: Kind(rawValue: row[1].text ?? "") ?? .text,
-                        created: Date(timeIntervalSince1970: row[2].double ?? 0), lastUsed: Date(timeIntervalSince1970: row[3].double ?? 0),
-                        source: row[4].text, hash: row[5].blob ?? Data(), byteSize: Int(row[6].int ?? 0), pinned: row[7].int == 1,
-                        title: try vault.openString(row[8].blob ?? Data()), plainText: plain)
-        }
+    private static let select = "SELECT id, kind, created, last_used, source, hash, byte_size, pinned, title, plain FROM item "
+
+    private func fetch(where condition: String, _ values: [Database.Value], limit: Int = -1, offset: Int = 0) throws -> [Item] {
+        try db.query(Self.select + "WHERE \(condition) ORDER BY pinned DESC, last_used DESC, id DESC LIMIT ? OFFSET ?",
+                     values + [.int(Int64(limit)), .int(Int64(offset))]).map(item(from:))
+    }
+
+    private func item(from row: [Database.Value]) throws -> Item {
+        Item(id: row[0].int ?? 0, kind: Kind(rawValue: row[1].text ?? "") ?? .text,
+             created: Date(timeIntervalSince1970: row[2].double ?? 0), lastUsed: Date(timeIntervalSince1970: row[3].double ?? 0),
+             source: row[4].text, hash: row[5].blob ?? Data(), byteSize: Int(row[6].int ?? 0), pinned: row[7].int == 1,
+             title: try vault.openString(row[8].blob ?? Data()), plainText: try row[9].blob.map(vault.openString))
     }
 
     // MARK: Changing

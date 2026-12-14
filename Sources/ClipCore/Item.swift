@@ -15,7 +15,8 @@ public struct Item: Identifiable, Hashable, Sendable {
     public var pinned: Bool
     /// One line for the row: the text, the file name, the address or the colour.
     public var title: String
-    /// What "paste as plain text" writes; nil for an image.
+    /// The start of what "paste as plain text" writes (up to `Ranker.textPrefix`), for search and the row;
+    /// nil for an image. The whole of it comes from the store when pasting.
     public var plainText: String?
 
     public init(id: Int64, kind: Kind, created: Date, lastUsed: Date, source: String?, hash: Data,

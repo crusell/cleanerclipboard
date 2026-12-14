@@ -4,12 +4,13 @@ import ClipStore
 
 /// Hidden flags that measure the real app, print one JSON line and exit.
 ///   --check-sandbox
-///   --bench-launch [--keychain]
+///   --bench-launch [--no-keychain]   median of 10 warm launches, each a child run with --bench-launch-once
 ///   --bench-idle <seconds>
 ///   --bench-capture [--fixture <path to ClipFixture>]
 ///   --bench-search
 /// Benchmarks never touch the person's history, Keychain or general pasteboard: they use a throwaway folder,
 /// a key in memory (or, with --keychain, a separate Keychain item) and a named pasteboard.
+/// Each prints one JSON line and exits 1 when over budget.
 enum Bench {
     private static let arguments = CommandLine.arguments
     static let isRunning = arguments.contains { $0.hasPrefix("--bench-") || $0.hasPrefix("--check-") }
@@ -26,11 +27,50 @@ enum Bench {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             return Place(folder: support.appending(path: "CleanerClipboard"), keys: KeychainKeyStore(), pasteboard: .general)
         }
-        let keys: any KeyStore = arguments.contains("--keychain") ? KeychainKeyStore(service: "org.cleanerclipboard.bench") : MemoryKeyStore()
+        let keys: any KeyStore = arguments.contains("--keychain") ? KeychainKeyStore(service: benchService)
+            // Launch runs share a folder, so they share a key too.
+            : MemoryKeyStore(key: givenFolder == nil ? nil : Data(repeating: 1, count: Vault.keyBytes))
         return Place(folder: scratch, keys: keys, pasteboard: NSPasteboard(name: pasteboardName))
     }()
 
-    nonisolated private static let scratch = FileManager.default.temporaryDirectory.appending(path: "CleanerClipboard-bench-\(getpid())")
+    nonisolated private static let benchService = "org.cleanerclipboard.bench"
+    /// A launch run is handed its parent's folder, so every launch after the first opens an existing history.
+    nonisolated private static let givenFolder = CommandLine.arguments.firstIndex(of: "--bench-folder")
+        .flatMap { $0 + 1 < CommandLine.arguments.count ? URL(filePath: CommandLine.arguments[$0 + 1]) : nil }
+    nonisolated private static let scratch = givenFolder
+        ?? FileManager.default.temporaryDirectory.appending(path: "CleanerClipboard-bench-\(getpid())")
+
+    /// Before AppKit starts: --bench-launch runs the app 11 times (the first only warms the caches) and
+    /// takes the median of the other 10. The Keychain read is included, from a throwaway item.
+    static func benchLaunch() {
+        guard arguments.contains("--bench-launch") else { return }
+        var runArguments = ["--bench-launch-once", "--bench-folder", scratch.path]
+        if !arguments.contains("--no-keychain") { runArguments.append("--keychain") }
+        var times: [Double] = []
+        func fail(_ error: String) -> Never {
+            if !arguments.contains("--no-keychain") { KeychainKeyStore(service: benchService).delete() }
+            finish(["bench": "launch", "error": error], ok: false)
+        }
+        for run in 0..<11 {
+            let child = Process(), output = Pipe()
+            child.executableURL = Bundle.main.executableURL
+            child.arguments = runArguments
+            child.standardOutput = output
+            do { try child.run() } catch { fail("\(error)") }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            child.waitUntilExit()
+            guard child.terminationStatus == 0,
+                  let line = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let ms = line["ms"] as? Double else {
+                fail("run \(run) failed: \(String(decoding: data, as: UTF8.self))")
+            }
+            if run > 0 { times.append(ms) }
+        }
+        if !arguments.contains("--no-keychain") { KeychainKeyStore(service: benchService).delete() }
+        times.sort()
+        let median = (times[4] + times[5]) / 2
+        finish(["bench": "launch", "median_ms": median, "min_ms": times[0], "max_ms": times[9], "runs": times.count,
+                "keychain": !arguments.contains("--no-keychain")], ok: median < 100)
+    }
 
     /// Before AppKit starts.
     static func checkSandbox() {
@@ -81,8 +121,8 @@ enum Bench {
     static func launched(app: AppDelegate, failed: Bool) {
         guard isRunning else { return }
         if failed { finish(["error": "store did not open"], ok: false) }
-        if arguments.contains("--bench-launch") {
-            finish(["bench": "launch", "ms": Date.now.timeIntervalSince(processStart()) * 1000, "keychain": arguments.contains("--keychain")])
+        if arguments.contains("--bench-launch-once") {
+            finish(["bench": "launch-once", "ms": Date.now.timeIntervalSince(processStart()) * 1000, "keychain": arguments.contains("--keychain")])
         } else if let seconds = argument(after: "--bench-idle").flatMap(Double.init) {
             Task { await idle(seconds: seconds) }
         } else if arguments.contains("--bench-capture") {
@@ -100,7 +140,7 @@ enum Bench {
     nonisolated private static func finish(_ result: [String: Any], ok: Bool = true) -> Never {
         let data = try! JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
         print(String(decoding: data, as: UTF8.self))
-        try? FileManager.default.removeItem(at: scratch)
+        if givenFolder == nil { try? FileManager.default.removeItem(at: scratch) }
         exit(ok ? 0 : 1)
     }
 
@@ -181,7 +221,7 @@ enum Bench {
         finish(["bench": "capture", "ms": times, "failures": failures], ok: ok)
     }
 
-    /// Filled on the capture queue, read on the main thread.
+    /// Filled on the store queue, read on the main thread.
     nonisolated private final class Results: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: [(Kind?, Double)] = []
@@ -203,22 +243,24 @@ enum Bench {
 
     // MARK: Search
 
-    /// 10,000 items in a throwaway store: index build time, and every prefix of some queries as typed.
+    /// 10,000 items in a throwaway store: index build time (with app names looked up as the app does), and
+    /// every prefix of some queries as typed.
     nonisolated private static func search() {
         do {
             let folder = scratch.appending(path: "search")
             let store = try Store.open(folder: folder, keys: MemoryKeyStore())
             let words = ["invoice", "meeting", "release", "notch", "password", "colour", "stack", "budget", "draft", "london",
                          "paris", "quarterly", "report", "swift", "pasteboard", "history", "garden", "recipe", "flight", "number"]
+            let sources = ["com.apple.Safari", "com.apple.TextEdit", "com.apple.Notes", "com.apple.dt.Xcode", "com.apple.mail", "com.example.missing"]
             var generator = SystemRandomNumberGenerator()
             for i in 0..<10_000 {
                 let count = Int.random(in: 3...60, using: &generator)
                 let text = (0..<count).map { _ in words.randomElement(using: &generator)! }.joined(separator: " ") + " \(i)"
-                _ = try store.insert(Capture(representations: [Representation(type: TypeFilter.plainText, data: Data(text.utf8))], source: "com.example.app"))
+                _ = try store.insert(Capture(representations: [Representation(type: TypeFilter.plainText, data: Data(text.utf8))], source: sources.randomElement(using: &generator)))
             }
             let index = SearchIndex()
             let start = ContinuousClock.now
-            index.build(try store.searchEntries())
+            index.build(try store.searchEntries(appName: AppNames.shared.name))
             let buildMs = (ContinuousClock.now - start) / .milliseconds(1)
 
             var times: [Double] = []

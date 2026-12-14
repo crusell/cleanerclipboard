@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The settings that change it arrive in a later phase.
     nonisolated let retention = Retention.default
 
-    /// Called on the capture queue after each copy is stored or found already stored.
+    /// Called on the store queue after each copy is stored or found already stored.
     nonisolated(unsafe) var onStored: (@Sendable (Store.Insertion, Duration) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -33,8 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let index = index, retention = retention
         Task.detached(priority: .utility) {
             _ = try? store.applyRetention(retention)
-            let apps = AppNames()
-            if let entries = try? store.searchEntries(appName: apps.name) { index.build(entries) }
+            if let entries = try? store.searchEntries(appName: AppNames.shared.name) { index.build(entries) }
         }
         let watcher = Watcher(pasteboard: place.pasteboard) { [weak self] capture, seen in
             self?.store(capture, seen: seen, in: store)
@@ -44,13 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Bench.launched(app: self, failed: false)
     }
 
-    /// On the capture queue: store, index, retention.
+    /// On the store queue: store, index, retention.
     private nonisolated func store(_ capture: Capture, seen: ContinuousClock.Instant, in store: Store) {
         guard let insertion = try? store.insert(capture) else { return }
         let elapsed = ContinuousClock.now - seen
         switch insertion {
         case .added(let item), .existing(let item):
-            index.upsert(Ranker.Entry(item, appName: item.source.flatMap(AppNames().name)))
+            index.upsert(Ranker.Entry(item, appName: item.source.flatMap(AppNames.shared.name)))
             if case .added = insertion, let gone = try? store.applyRetention(retention) {
                 index.remove(gone)
             }
@@ -71,9 +70,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The names of apps by bundle id, for searching by source app.
-nonisolated struct AppNames: Sendable {
+/// The names of apps by bundle id, for searching by source app. Each is looked up once: copies come from a handful of apps.
+nonisolated final class AppNames: @unchecked Sendable {
+    static let shared = AppNames()
+    private let lock = NSLock()
+    private var names: [String: String?] = [:]
+
     func name(_ bundleID: String) -> String? {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { FileManager.default.displayName(atPath: $0.path).replacing(".app", with: "") }
+        if let known = lock.withLock({ names[bundleID] }) { return known }
+        let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { FileManager.default.displayName(atPath: $0.path).replacing(".app", with: "") }
+        lock.withLock { names[bundleID] = name }
+        return name
     }
 }
