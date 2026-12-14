@@ -6,7 +6,7 @@
 |---|---|
 | `ClipCore` | Pure decisions, Foundation only: items and kinds, which pasteboard types to keep, ignore rules, poll rates, dedupe hashing, retention, search and ordering, stack mode, notch geometry, shortcuts |
 | `ClipStore` | The history on disk: a thin SQLite wrapper, the vault (AES-GCM with a Keychain key), blob files, thumbnails, the in-memory search index and the saved stack |
-| `CleanerClipboard` | The app: watching the pasteboard, and later the notch panel, pasting and settings |
+| `CleanerClipboard` | The app: watching the pasteboard, the notch panel, pasting, and later stack mode and settings |
 | `ClipFixture` | Copies on request for the benchmarks; not part of the app bundle |
 
 ## Watching the pasteboard
@@ -14,6 +14,15 @@
 The pasteboard posts no notification, so `Watcher` reads its change count, which reads no content. It polls every 500 ms (250 ms leeway) when idle, every 250 ms for 60 s after a change or a key press in the panel, and every 100 ms while a stack is on. It stops while the screen is locked or asleep.
 
 On a change it reads the type list and skips the copy when it is our own write, when copying is paused, when the app in front is ignored (Passwords and Keychain Access by default), or when it carries a concealed, transient or generated marker. Otherwise it reads the kept types on a background queue and hands them to the store. When "Paste from other apps" is set to deny, nothing is read.
+
+## The notch
+
+- `HoverSensor`: a clear window over the notch (or a 120 by 2 pt strip at the top centre of a display without one) with one tracking area. Resting there for 150 ms opens the panel, a click opens it at once, a right click shows the menu. Nothing watches the mouse until the pointer arrives. The top centre strip exists only with the pill and hover on and a visible menu bar.
+- `NotchPanel`: a new borderless, non-activating panel for each opening, above the menu bar, on the display the pointer is on. It takes keys without activating the app, so the app in front keeps its focus and stays the paste target. It grows from the notch in a 180 ms spring (a fade with Reduce Motion) and closes on Esc, a click outside, or losing key status. Keys are read by a local monitor that exists only while it is open.
+- `HistoryView`: search over the in-memory index (recent rows until it is built), the filter row, and pages of 50 rows fetched by id.
+- `NotchStatus`: the closed states, a second small black window shown only for a moment: the notch widened after a copy, or the pill on a display without a notch.
+- `Paster`: writes every stored representation plus the marker type, then posts ⌘V with the key that types "v" in the current layout. Without Accessibility access it only writes, and the notch says "Copied. Press ⌘V."
+- Settings read now (their window comes later): open on hover (on), confirmation after a copy (on), display without a notch (pill), menu bar icon (off), the open shortcut (⇧⌘V).
 
 ## Storage
 

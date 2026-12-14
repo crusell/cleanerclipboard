@@ -20,6 +20,16 @@ import Testing
         #expect(try store.item(item.id) == item)
     }
 
+    /// The list fetches a page of search results by id, in the order search gave them.
+    @Test func itemsByIDKeepTheGivenOrder() throws {
+        let store = try open()
+        let a = try #require(added(try store.insert(text("a"), now: now)))
+        let b = try #require(added(try store.insert(text("b"), now: now.addingTimeInterval(1))))
+        #expect(try store.items(ids: [a.id, b.id]).map(\.id) == [a.id, b.id])
+        #expect(try store.items(ids: [b.id, 999, a.id]).map(\.id) == [b.id, a.id])
+        #expect(try store.items(ids: []) == [])
+    }
+
     /// A long text keeps only its start in the row; pasting as plain text gets the whole of it back.
     @Test func longTextKeepsItsStartInTheRow() throws {
         let store = try open()

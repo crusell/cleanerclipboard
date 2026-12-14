@@ -1,6 +1,7 @@
 import AppKit
 import ClipCore
 import ClipStore
+import CryptoKit
 
 /// Hidden flags that measure the real app, print one JSON line and exit.
 ///   --check-sandbox
@@ -8,6 +9,9 @@ import ClipStore
 ///   --bench-idle <seconds>
 ///   --bench-capture [--fixture <path to ClipFixture>]
 ///   --bench-search
+///   --bench-open                     shortcut to first frame of the panel, 200 cycles
+///   --bench-paste [--untrusted] [--fixture <path>]   pastes each kind into ClipFixture (needs Accessibility access);
+///                                    without it, or with --untrusted, checks the "Copied. Press ⌘V." fallback instead
 /// Benchmarks never touch the person's history, Keychain or general pasteboard: they use a throwaway folder,
 /// a key in memory (or, with --keychain, a separate Keychain item) and a named pasteboard.
 /// Each prints one JSON line and exits 1 when over budget.
@@ -15,6 +19,10 @@ enum Bench {
     private static let arguments = CommandLine.arguments
     static let isRunning = arguments.contains { $0.hasPrefix("--bench-") || $0.hasPrefix("--check-") }
     static let pasteboardName = NSPasteboard.Name("org.cleanerclipboard.bench")
+    /// Benchmarks show no notch, except the idle one, which measures the hover sensors too.
+    static let showsNotch = !isRunning || arguments.contains("--bench-idle")
+    /// Behave as if Accessibility access were missing.
+    static let pretendsUntrusted = arguments.contains("--untrusted")
 
     struct Place {
         let folder: URL
@@ -129,6 +137,10 @@ enum Bench {
             Task { await capture(app: app) }
         } else if arguments.contains("--bench-search") {
             Task.detached { search() }
+        } else if arguments.contains("--bench-open") {
+            Task { await open(app: app) }
+        } else if arguments.contains("--bench-paste") {
+            Task { await paste(app: app) }
         }
     }
 
@@ -279,5 +291,155 @@ enum Bench {
         } catch {
             finish(["bench": "search", "error": "\(error)"], ok: false)
         }
+    }
+
+    // MARK: Open
+
+    /// From the call a shortcut makes to the panel's first frame drawn, 200 times (after one to warm up),
+    /// over a history of 1,000 items.
+    private static func open(app: AppDelegate) async {
+        guard let store = app.store, let screen = NSScreen.main ?? NSScreen.screens.first else {
+            finish(["bench": "open", "error": "no store or no display"], ok: false)
+        }
+        for i in 0..<1_000 {
+            if case .added(let item) = try? store.insert(Capture(representations: [Representation(type: TypeFilter.plainText, data: Data("Bench row \(i)".utf8))], source: nil)) {
+                app.index.upsert(Ranker.Entry(item, appName: nil))
+            }
+        }
+        var times: [Double] = []
+        for cycle in 0...200 {
+            let start = ContinuousClock.now
+            app.panel.open(on: screen)
+            guard let window = app.panel.panel else { finish(["bench": "open", "error": "the panel did not open"], ok: false) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            if cycle > 0 { times.append((ContinuousClock.now - start) / .milliseconds(1)) }
+            app.panel.close()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        times.sort()
+        let median = times[times.count / 2], p95 = times[times.count * 95 / 100]
+        finish(["bench": "open", "cycles": times.count, "median_ms": median, "p95_ms": p95, "max_ms": times.last!],
+               ok: median < 30 && p95 < 50)
+    }
+
+    // MARK: Paste
+
+    /// One of each kind, as the watcher would have stored it.
+    private static func pasteCaptures() -> [(String, Capture)] {
+        func capture(_ reps: [(String, Data)]) -> Capture {
+            Capture(representations: reps.map { Representation(type: $0.0, data: $0.1) }, source: nil)
+        }
+        let stamp = UUID().uuidString
+        let rich = NSAttributedString(string: "Bench rich text \(stamp)", attributes: [.font: NSFont.boldSystemFont(ofSize: 14)])
+        let rtf = rich.rtf(from: NSRange(location: 0, length: rich.length)) ?? Data()
+        let png = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?
+            .representation(using: .png, properties: [:]) ?? Data()
+        let file = FileManager.default.temporaryDirectory.appending(path: "CleanerClipboard bench \(stamp).txt")
+        try? Data("bench".utf8).write(to: file)
+        return [
+            ("text", capture([(TypeFilter.plainText, Data("Bench text \(stamp)".utf8))])),
+            ("rtf", capture([(TypeFilter.rtf, rtf), (TypeFilter.plainText, Data(rich.string.utf8))])),
+            ("image", capture([(TypeFilter.png, png)])),
+            ("file", capture([(TypeFilter.fileURL, file.dataRepresentation)])),
+            ("link", capture([(TypeFilter.url, Data("https://example.com/\(stamp)".utf8)), (TypeFilter.plainText, Data("https://example.com/\(stamp)".utf8))])),
+            ("colour", capture([(TypeFilter.plainText, Data("#C8F53C".utf8))])),
+        ]
+    }
+
+    private static func paste(app: AppDelegate) async {
+        guard let store = app.store else { finish(["bench": "paste", "error": "no store"], ok: false) }
+        let captures = pasteCaptures()
+        func insert(_ capture: Capture) -> Item? {
+            switch try? store.insert(capture) {
+            case .added(let item), .existing(let item): item
+            default: nil
+            }
+        }
+
+        // Without the grant: the item is on the pasteboard and the notch says to press ⌘V.
+        guard !pretendsUntrusted, AXIsProcessTrusted() else {
+            guard let item = insert(captures[0].1) else { finish(["bench": "paste", "error": "not stored"], ok: false) }
+            let pressed = app.paste(item, plain: false)
+            let board = NSPasteboard(name: pasteboardName)
+            let ok = !pressed && board.string(forType: .string) == item.plainText
+                && board.types?.contains(NSPasteboard.PasteboardType(TypeFilter.ownMarker)) == true && app.status.message == .pressPaste
+            finish(["bench": "paste", "skipped": "no Accessibility access", "fallback": ok ? "ok" : "failed"], ok: ok)
+        }
+
+        // With the grant, into the fixture's window, through the general pasteboard, which is put back afterwards.
+        let general = NSPasteboard.general
+        let saved = (general.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
+        }
+        func done(_ result: [String: Any], ok: Bool) -> Never {
+            general.clearContents()
+            general.writeObjects(saved)
+            finish(result, ok: ok)
+        }
+        app.paster = Paster(pasteboard: general)
+        let fixture = Process(), commands = Pipe(), output = Pipe()
+        fixture.executableURL = fixtureURL
+        fixture.arguments = ["--commands", "--window"]
+        fixture.standardInput = commands
+        fixture.standardOutput = output
+        let lines = Lines()
+        output.fileHandleForReading.readabilityHandler = { handle in lines.append(handle.availableData) }
+        do { try fixture.run() } catch { done(["bench": "paste", "error": "\(error)"], ok: false) }
+        defer { fixture.terminate() }
+        func fixtureInFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == fixture.processIdentifier }
+        let start = ContinuousClock.now
+        while !fixtureInFront(), ContinuousClock.now - start < .seconds(3) { try? await Task.sleep(for: .milliseconds(20)) }
+
+        var times: [String: Double] = [:], failures: [String] = []
+        for (name, capture) in captures {
+            // Never press ⌘V in any other app.
+            guard fixtureInFront() else { failures.append("\(name): the fixture was not in front"); break }
+            guard let item = insert(capture), let reps = try? store.representations(of: item.id) else { failures.append("\(name): not stored"); continue }
+            let t = ContinuousClock.now
+            guard app.paste(item, plain: false) else { failures.append("\(name): ⌘V not pressed"); continue }
+            times[name] = (ContinuousClock.now - t) / .milliseconds(1)
+            try? await Task.sleep(for: .milliseconds(300))
+            let before = lines.count
+            commands.fileHandleForWriting.write(Data("report\n".utf8))
+            let asked = ContinuousClock.now
+            while lines.count == before, ContinuousClock.now - asked < .seconds(2) { try? await Task.sleep(for: .milliseconds(10)) }
+            guard let line = lines.last, let report = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let pastes = report["pastes"] as? [[[String: String]]], let last = pastes.last else {
+                failures.append("\(name): no report"); continue
+            }
+            let got = Set(last.compactMap { entry in entry["type"].flatMap { type in entry["sha256"].map { type + " " + $0 } } })
+            for rep in reps where !got.contains(rep.type + " " + SHA256.hash(data: rep.data).map { String(format: "%02x", $0) }.joined()) {
+                failures.append("\(name): \(rep.type) differs or is missing")
+            }
+        }
+        let sorted = times.values.sorted()
+        let median = sorted.isEmpty ? Double.infinity : sorted[sorted.count / 2]
+        done(["bench": "paste", "ms": times, "median_ms": sorted.isEmpty ? -1 : median, "failures": failures],
+             ok: failures.isEmpty && median < 20)
+    }
+
+    /// Lines of the fixture's output, filled on a background thread.
+    nonisolated private final class Lines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var buffer = Data()
+        private var lines: [String] = []
+
+        func append(_ data: Data) {
+            lock.withLock {
+                buffer.append(data)
+                while let end = buffer.firstIndex(of: 0x0A) {
+                    lines.append(String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self))
+                    buffer.removeSubrange(buffer.startIndex...end)
+                }
+            }
+        }
+
+        var count: Int { lock.withLock { lines.count } }
+        var last: String? { lock.withLock { lines.last } }
     }
 }

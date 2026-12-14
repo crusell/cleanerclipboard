@@ -13,6 +13,7 @@ let external = ScreenInfo(frame: CGRect(x: 1512, y: 200, width: 2560, height: 14
         let g = NotchGeometry(builtIn)
         #expect(g.notch == CGRect(x: 661, y: 950, width: 190, height: 32))
         #expect(g.hoverArea == g.notch)
+        #expect(g.copied(pillWidth: 170) == g.copied)
         #expect(g.copied == CGRect(x: 581, y: 950, width: 350, height: 32))
         #expect(g.stack == CGRect(x: 591, y: 950, width: 330, height: 32))
         #expect(g.panel(height: 548) == CGRect(x: 406, y: 434, width: 700, height: 548))
@@ -26,6 +27,7 @@ let external = ScreenInfo(frame: CGRect(x: 1512, y: 200, width: 2560, height: 14
         #expect(g.hoverArea == CGRect(x: 2732, y: 1638, width: 120, height: 2))
         #expect(g.copied == CGRect(x: 2737, y: 1611, width: 110, height: 24))
         #expect(g.stack == g.copied)
+        #expect(g.copied(pillWidth: 170) == CGRect(x: 2707, y: 1611, width: 170, height: 24))
         #expect(g.panel(height: 548) == CGRect(x: 2442, y: 1084, width: 700, height: 548))
     }
 

@@ -2,11 +2,21 @@ import AppKit
 import ClipCore
 import ClipStore
 
-/// An agent app: no Dock icon and no main window. The notch panel arrives in a later phase.
+/// An agent app: no Dock icon and no main window. The notch is the window.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var store: Store?
     nonisolated let index = SearchIndex()
     private var watcher: Watcher?
+    let settings = Settings.shared
+    let access = Access()
+    /// Writes to the watched pasteboard; benchmarks may point it elsewhere.
+    var paster = Paster(pasteboard: Bench.storePlace.pasteboard)
+    private(set) lazy var panel = PanelController { [weak self] in self?.makeModel() }
+    let status = NotchStatus()
+    private let sensor = HoverSensor()
+    private var statusItem: NSStatusItem?
+    private let pauseItem = NSMenuItem(title: "Pause copying", action: #selector(togglePause), keyEquivalent: "")
+    private lazy var menu = makeMenu()
     /// The settings that change it arrive in a later phase.
     nonisolated let retention = Retention.default
 
@@ -31,15 +41,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Retention, and the search index after it, off the main thread: launch does not wait for either.
         let index = index, retention = retention
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             _ = try? store.applyRetention(retention)
             if let entries = try? store.searchEntries(appName: AppNames.shared.name) { index.build(entries) }
+            // An open panel filters as soon as the index is ready.
+            await MainActor.run { self?.panel.model?.reload(keeping: self?.panel.model?.selection) }
         }
         let watcher = Watcher(pasteboard: place.pasteboard) { [weak self] capture, seen in
             self?.store(capture, seen: seen, in: store)
         }
         watcher.start()
         self.watcher = watcher
+        setUpNotch()
         Bench.launched(app: self, failed: false)
     }
 
@@ -53,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if case .added = insertion, let gone = try? store.applyRetention(retention) {
                 index.remove(gone)
             }
+            let kind = item.kind
+            Task { @MainActor [weak self] in self?.copied(kind) }
         case .tooLarge:
             break
         }
@@ -60,6 +75,180 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var watcherForBench: Watcher? { watcher }
+
+    // MARK: The notch
+
+    private func setUpNotch() {
+        settings.onChange = { [weak self] in self?.applySettings() }
+        sensor.onOpen = { [weak self] screen in self?.open(on: screen) }
+        sensor.onMenu = { [weak self] event, view in self?.showMenu(event, in: view) }
+        status.onOpen = sensor.onOpen
+        status.onMenu = sensor.onMenu
+        panel.onClose = { [weak self] in self?.sensor.disarmUnderPointer() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for (center, name) in [(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
+                               (workspace, NSWorkspace.activeSpaceDidChangeNotification)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.screensChanged() }
+            }
+        }
+        applySettings()
+    }
+
+    /// Shortcuts, hover sensors and the menu bar icon follow the settings. Benchmarks take no shortcut and
+    /// show nothing, except the idle benchmark, which measures the sensors too.
+    private func applySettings() {
+        guard Bench.showsNotch else { return }
+        if !Bench.isRunning {
+            let open = settings.shortcuts[.openPanel]
+            HotKeys.shared.set(open.map { [($0, { [weak self] in self?.panel.toggle() })] } ?? [])
+        }
+        sensor.rebuild(hover: settings.opensOnHover, noNotch: settings.noNotch)
+        showMenuBarIcon(settings.showsMenuBarIcon && !Bench.isRunning)
+    }
+
+    private func screensChanged() {
+        panel.close()
+        status.hide()
+        applySettings()
+    }
+
+    private func open(on screen: NSScreen) {
+        guard !panel.isOpen else { return }
+        panel.open(on: screen)
+    }
+
+    /// One per opening. Accessibility access is re-checked here.
+    private func makeModel() -> HistoryModel? {
+        guard let store else { return nil }
+        access.check()
+        status.hide()
+        let model = HistoryModel(store: store, index: index, notRecorded: paster.pasteboard.accessBehavior == .alwaysDeny,
+                                 shortcut: settings.shortcuts[.openPanel]?.display)
+        model.onPaste = { [weak self] item, plain in self?.paste(item, plain: plain) }
+        model.onCopy = { [weak self] item in self?.copyWithoutPasting(item) }
+        model.onReveal = { [weak self] item in self?.reveal(item) }
+        model.onActivity = { [weak self] in self?.watcher?.noteActivity() }
+        return model
+    }
+
+    /// After a copy is stored: the notch widens for a moment, on the display the pointer is on.
+    private func copied(_ kind: Kind) {
+        guard settings.confirmsCopies, !panel.isOpen, Bench.showsNotch, let screen = NSScreen.underPointer else { return }
+        status.show(.copied(kind), on: screen, noNotch: settings.noNotch)
+    }
+
+    // MARK: Pasting
+
+    /// The panel closes, the item goes on the pasteboard and ⌘V is pressed in the app in front. Without
+    /// Accessibility access the notch says to press ⌘V. True when ⌘V was pressed.
+    @discardableResult
+    func paste(_ item: Item, plain: Bool) -> Bool {
+        let screen = panel.panel?.screen ?? NSScreen.underPointer
+        panel.close()
+        guard put(item, plain: plain) else { return false }
+        if paster.pressPaste() { return true }
+        // Said even with the pill switched off: without it nothing would happen that the person can see.
+        if let screen { status.show(.pressPaste, on: screen, noNotch: .pill) }
+        return false
+    }
+
+    private func copyWithoutPasting(_ item: Item) {
+        let screen = panel.panel?.screen ?? NSScreen.underPointer
+        panel.close()
+        guard put(item, plain: false), settings.confirmsCopies, let screen else { return }
+        status.show(.copied(item.kind), on: screen, noNotch: settings.noNotch)
+    }
+
+    /// On the pasteboard with all its stored representations (or only its text), and moved to the top.
+    private func put(_ item: Item, plain: Bool) -> Bool {
+        guard let store else { return false }
+        do {
+            if plain {
+                guard let text = try store.plainText(of: item.id) else { return false }
+                paster.write(text: text)
+            } else {
+                paster.write(try store.representations(of: item.id))
+            }
+        } catch {
+            return false
+        }
+        let now = Date.now
+        try? store.markUsed(item.id, now: now)
+        var used = item
+        used.lastUsed = now
+        index.upsert(Ranker.Entry(used, appName: used.source.flatMap(AppNames.shared.name)))
+        watcher?.noteActivity()
+        return true
+    }
+
+    private func reveal(_ item: Item) {
+        panel.close()
+        guard let paths = try? store?.plainText(of: item.id) else { return }
+        let urls = paths.split(separator: "\n").map { URL(filePath: String($0)) }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    // MARK: Menu
+
+    private func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+        menu.addItem(.separator())
+        let about = NSMenuItem(title: "About CleanerClipboard", action: #selector(about), keyEquivalent: "")
+        about.target = self
+        menu.addItem(about)
+        let quit = NSMenuItem(title: "Quit CleanerClipboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+        return menu
+    }
+
+    private func showMenu(_ event: NSEvent, in view: NSView) {
+        panel.close()
+        pauseItem.state = watcher?.rules.isPaused == true ? .on : .off
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    /// Until switched back or the next launch.
+    @objc private func togglePause() {
+        watcher?.rules.isPaused.toggle()
+    }
+
+    @objc private func about() {
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
+
+    private func showMenuBarIcon(_ shown: Bool) {
+        if shown, statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            let image = NSImage(systemSymbolName: "list.clipboard", accessibilityDescription: "CleanerClipboard")
+            image?.isTemplate = true
+            item.button?.image = image
+            item.button?.target = self
+            item.button?.action = #selector(menuBarIconClicked)
+            item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            statusItem = item
+        } else if !shown, let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
+    /// The same menu as the notch; with ⌥ held it opens the panel instead.
+    @objc private func menuBarIconClicked() {
+        guard let item = statusItem, let button = item.button else { return }
+        if NSEvent.modifierFlags.contains(.option) {
+            if panel.isOpen { panel.close() } else if let screen = button.window?.screen ?? NSScreen.underPointer { panel.open(on: screen) }
+            return
+        }
+        panel.close()
+        pauseItem.state = watcher?.rules.isPaused == true ? .on : .off
+        item.menu = menu
+        button.performClick(nil)
+        item.menu = nil
+    }
 
     private func alert(_ message: String, _ info: String) {
         guard !Bench.isRunning else { return }

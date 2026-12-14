@@ -247,6 +247,14 @@ public final class Store: @unchecked Sendable {
         try lock.withLock { try fetch(where: "id = ?", [.int(id)]).first }
     }
 
+    /// The items with these ids, in the order given; ids no longer stored are left out.
+    public func items(ids: [Int64]) throws -> [Item] {
+        guard !ids.isEmpty else { return [] }
+        let found = try lock.withLock { try fetch(where: "id IN (\(ids.map(String.init).joined(separator: ",")))", []) }
+        let byID = Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
     public var count: Int {
         get throws { try lock.withLock { Int(try db.query("SELECT count(*) FROM item").first?.first?.int ?? 0) } }
     }

@@ -62,6 +62,11 @@ public struct NotchGeometry: Equatable, Sendable {
     /// The black shape shown while a stack is on.
     public var stack: CGRect { widened(by: Self.stackWidening) }
 
+    /// A pill at the top centre with room for a longer message; the notch shape when there is a notch.
+    public func copied(pillWidth: CGFloat) -> CGRect {
+        notch == nil ? centred(CGSize(width: min(pillWidth, screen.width), height: Self.pillSize.height), top: Self.pillInset) : copied
+    }
+
     /// The open panel: flush with the top under a notch, hanging just below the edge without one.
     public func panel(width: CGFloat = panelWidth, height: CGFloat) -> CGRect {
         let maxHeight = notch == nil ? screen.height - Self.panelDrop : screen.height
