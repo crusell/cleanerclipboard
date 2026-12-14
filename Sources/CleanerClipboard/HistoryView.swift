@@ -4,6 +4,11 @@ import ClipStore
 import Observation
 import SwiftUI
 
+/// The two tabs of the open panel.
+enum PanelTab: String, CaseIterable {
+    case history = "History", stack = "Stack"
+}
+
 /// The list in the open panel: search, the filter row and pages of 50 rows. One per opening.
 /// Search runs on the in-memory index; until it is built the list shows the most recent rows.
 @Observable
@@ -18,6 +23,9 @@ final class HistoryModel {
     var filter: Filter = .all {
         didSet { if filter != oldValue { reload() } }
     }
+    var tab: PanelTab = .history
+    /// The Stack tab.
+    let stack: StackModel
     private(set) var rows: [Item] = []
     var selection: Int64?
     /// "Paste from other apps" is not set to always allow (PLAN 3.3).
@@ -38,8 +46,11 @@ final class HistoryModel {
     @ObservationIgnored var onReveal: (Item) -> Void = { _ in }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored var onActivity: () -> Void = {}
+    /// After an item is deleted from the history.
+    @ObservationIgnored var onDelete: (Int64) -> Void = { _ in }
 
-    init(store: Store, index: SearchIndex, notRecorded: Bool, shortcut: String?) {
+    init(store: Store, index: SearchIndex, notRecorded: Bool, shortcut: String?, stack: StackModel) {
+        self.stack = stack
         self.store = store
         self.index = index
         self.notRecorded = notRecorded
@@ -95,13 +106,17 @@ final class HistoryModel {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let command = flags.contains(.command), option = flags.contains(.option)
         let key = event.charactersIgnoringModifiers?.lowercased()
+        if event.keyCode == 53 {
+            onClose()
+            return true
+        }
+        if tab == .stack { return stack.handle(event) }
         switch event.keyCode {
         case 126: move(-1)
         case 125: move(1)
         case 36, 76:
             guard let item = selected else { return true }
             if command { if item.kind == .file { onReveal(item) } } else { paste(item, plain: option) }
-        case 53: onClose()
         case 51 where command: deleteSelected()
         default:
             guard command else { return false }
@@ -156,12 +171,13 @@ final class HistoryModel {
     func deleteSelected() {
         guard let item = selected, (try? store.delete([item.id])) != nil else { return }
         index.remove([item.id])
+        onDelete(item.id)
         reload(keeping: item.id)
     }
 
     // MARK: Rows
 
-    func meta(_ item: Item) -> String {
+    static func meta(_ item: Item) -> String {
         var parts = [item.kind.label]
         if item.kind == .image { parts.append(ByteCountFormatter.string(fromByteCount: Int64(item.byteSize), countStyle: .file)) }
         if let name = item.source.flatMap(AppNames.shared.name) { parts.append(name) }
@@ -200,30 +216,49 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            search.padding(.top, 8)
-            filters.padding(.top, 10)
-            if model.notRecorded {
-                Text("Copying is not being recorded")
-                    .font(.system(size: 12)).foregroundStyle(Color.grey)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6).padding(.top, 8)
+            if model.tab == .history {
+                search.padding(.top, 8)
+                filters.padding(.top, 10)
+                if model.notRecorded {
+                    Text("Copying is not being recorded")
+                        .font(.system(size: 12)).foregroundStyle(Color.grey)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6).padding(.top, 8)
+                }
+                list.padding(.top, 8)
+                footer
+            } else {
+                StackView(model: model.stack)
             }
-            list.padding(.top, 8)
-            footer
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
         .foregroundStyle(.white)
         .onAppear { searching = true }
+        .onChange(of: model.tab) { _, tab in searching = tab == .history }
     }
 
     private var header: some View {
         HStack {
             HStack(spacing: 16) {
-                Text("History").fontWeight(.semibold)
-                Text("Stack").foregroundStyle(Color.grey)
+                ForEach(PanelTab.allCases, id: \.self) { tab in
+                    let on = model.tab == tab
+                    Button { model.tab = tab } label: {
+                        Text(tab.rawValue).fontWeight(on ? .semibold : .regular).foregroundStyle(on ? Color.white : Color.grey)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
             }
             Spacer()
-            if let shortcut = model.shortcut { KeyCap(shortcut) }
+            if model.tab == .stack {
+                if model.stack.controller.isOn {
+                    Text(model.stack.controller.machine.countLabel).fontWeight(.semibold)
+                } else if let shortcut = model.stack.shortcut {
+                    KeyCap(shortcut)
+                }
+            } else if let shortcut = model.shortcut {
+                KeyCap(shortcut)
+            }
         }
         .font(.system(size: 13))
         .padding(.horizontal, 4)
@@ -303,7 +338,7 @@ struct HistoryView: View {
     }
 }
 
-private struct KeyCap: View {
+struct KeyCap: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -317,7 +352,7 @@ private struct KeyCap: View {
     }
 }
 
-private struct Hint: View {
+struct Hint: View {
     let key: String
     let label: String
 
@@ -341,7 +376,7 @@ struct HistoryRow: View {
             glyph.frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).font(.system(size: 14)).lineLimit(1)
-                Text(model.meta(item)).font(.system(size: 12)).foregroundStyle(Color.grey).lineLimit(1)
+                Text(HistoryModel.meta(item)).font(.system(size: 12)).foregroundStyle(Color.grey).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.pinned {
@@ -366,7 +401,15 @@ struct HistoryRow: View {
         }
     }
 
-    @ViewBuilder private var glyph: some View {
+    private var glyph: some View { KindGlyph(item: item, thumbnail: thumbnail) }
+}
+
+/// A 36 pt thumbnail, or a glyph for the kind.
+struct KindGlyph: View {
+    let item: Item
+    var thumbnail: NSImage?
+
+    var body: some View {
         let tile = RoundedRectangle(cornerRadius: 8)
         switch item.kind {
         case .text:

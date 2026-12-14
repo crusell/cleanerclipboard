@@ -12,6 +12,11 @@ import CryptoKit
 ///   --bench-open                     shortcut to first frame of the panel, 200 cycles
 ///   --bench-paste [--untrusted] [--fixture <path>]   pastes each kind into ClipFixture (needs Accessibility access);
 ///                                    without it, or with --untrusted, checks the "Copied. Press ⌘V." fallback instead
+///   --bench-stack [--fixture <path>]  stack mode against ClipFixture: five lines pasted in each order, a copy during
+///                                    Oldest first, the order switched halfway, and a quit with three left then a
+///                                    relaunch (two child runs sharing a folder). Each ⌘V is stood in for: the bench
+///                                    reads the pasteboard as the app in front would and reports the paste as the
+///                                    tap does, so no keys are pressed and no grant is needed
 /// Benchmarks never touch the person's history, Keychain or general pasteboard: they use a throwaway folder,
 /// a key in memory (or, with --keychain, a separate Keychain item) and a named pasteboard.
 /// Each prints one JSON line and exits 1 when over budget.
@@ -80,6 +85,29 @@ enum Bench {
                 "keychain": !arguments.contains("--no-keychain")], ok: median < 100)
     }
 
+    /// Before AppKit starts: --bench-stack runs the app twice on one folder, the second time as a relaunch.
+    static func benchStack() {
+        guard arguments.contains("--bench-stack") else { return }
+        func run(_ extra: [String]) -> [String: Any] {
+            let child = Process(), output = Pipe()
+            child.executableURL = Bundle.main.executableURL
+            child.arguments = extra + ["--bench-folder", scratch.path] + (argument(after: "--fixture").map { ["--fixture", $0] } ?? [])
+            child.standardOutput = output
+            do { try child.run() } catch { return ["error": "\(error)"] }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            child.waitUntilExit()
+            var line = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["error": String(decoding: data, as: UTF8.self)]
+            line["ok"] = child.terminationStatus == 0
+            return line
+        }
+        let first = run(["--bench-stack-run"])
+        let expected = first["expect_next"] as? String ?? ""
+        let second = first["ok"] as? Bool == true ? run(["--bench-stack-resume", "--expect", expected]) : ["skipped": "first run failed"]
+        try? FileManager.default.removeItem(at: scratch)
+        finish(["bench": "stack", "pastes": "stood in for", "run": first, "relaunch": second],
+               ok: first["ok"] as? Bool == true && second["ok"] as? Bool == true)
+    }
+
     /// Before AppKit starts.
     static func checkSandbox() {
         guard arguments.contains("--check-sandbox") else { return }
@@ -141,6 +169,10 @@ enum Bench {
             Task { await open(app: app) }
         } else if arguments.contains("--bench-paste") {
             Task { await paste(app: app) }
+        } else if arguments.contains("--bench-stack-run") {
+            Task { await stackRun(app: app) }
+        } else if arguments.contains("--bench-stack-resume") {
+            Task { await stackResume(app: app) }
         }
     }
 
@@ -186,9 +218,20 @@ enum Bench {
         let cpu = ticks * Double(timebase.numer) / Double(timebase.denom) / 1e9
         let wakeups = Double(b.ri_pkg_idle_wkups + b.ri_interrupt_wkups - a.ri_pkg_idle_wkups - a.ri_interrupt_wkups)
         let percent = cpu / seconds * 100, perSecond = wakeups / seconds
+        // No stack is on, so no key tap may exist: neither ours nor any other this process owns.
+        let taps = ownEventTaps()
         finish(["bench": "idle", "seconds": seconds, "cpu_percent": percent, "wakeups_per_second": perSecond,
-                "footprint_mb": Double(b.ri_phys_footprint) / 1_048_576],
-               ok: percent < 0.1 && perSecond <= 3)
+                "footprint_mb": Double(b.ri_phys_footprint) / 1_048_576, "event_taps": taps],
+               ok: percent < 0.1 && perSecond <= 3 && taps == 0)
+    }
+
+    /// Event taps in the system that this process owns.
+    private static func ownEventTaps() -> Int {
+        var count: UInt32 = 0
+        guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return 0 }
+        var taps = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count))
+        guard CGGetEventTapList(count, &taps, &count) == .success else { return -1 }
+        return taps.prefix(Int(count)).count { $0.tappingProcess == getpid() }
     }
 
     // MARK: Capture
@@ -423,6 +466,116 @@ enum Bench {
         let median = sorted.isEmpty ? Double.infinity : sorted[sorted.count / 2]
         done(["bench": "paste", "ms": times, "median_ms": sorted.isEmpty ? -1 : median, "failures": failures],
              ok: failures.isEmpty && median < 20)
+    }
+
+    // MARK: Stack
+
+    /// The fixture copies to the bench pasteboard; a paste is the pasteboard read as the app in front would read it
+    /// at ⌘V, then reported to the stack as the tap reports it.
+    private struct StackDriver {
+        let stack: StackController
+        let commands: Pipe
+        let board = NSPasteboard(name: pasteboardName)
+        let stamp = UUID().uuidString.prefix(8)
+
+        func text(_ name: String) -> String { "Stack \(name) \(stamp)" }
+
+        /// Copies in the fixture and waits until the stack holds it. The time is from the copy asked for to the
+        /// pasteboard holding the stack's next item again.
+        @discardableResult
+        func copy(_ name: String) async -> Double? {
+            let before = stack.machine.entries.count
+            let start = ContinuousClock.now
+            commands.fileHandleForWriting.write(Data(("line " + text(name) + "\n").utf8))
+            while stack.machine.entries.count == before, ContinuousClock.now - start < .seconds(5) {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            guard stack.machine.entries.count > before else { return nil }
+            return (ContinuousClock.now - start) / .milliseconds(1)
+        }
+
+        func paste() -> String {
+            let pasted = board.string(forType: .string) ?? ""
+            stack.send(.pasteSeen)
+            return pasted
+        }
+
+        var onBoard: String { board.string(forType: .string) ?? "" }
+    }
+
+    private static func stackFixture() -> (Process, Pipe) {
+        let fixture = Process(), commands = Pipe()
+        fixture.executableURL = fixtureURL
+        fixture.arguments = ["--commands", "--pasteboard", pasteboardName.rawValue]
+        fixture.standardInput = commands
+        do { try fixture.run() } catch { finish(["error": "\(error)"], ok: false) }
+        return (fixture, commands)
+    }
+
+    /// The first run: every order and edge case, ending with a quit while three items are left.
+    private static func stackRun(app: AppDelegate) async {
+        guard let stack = app.stack else { finish(["error": "no stack"], ok: false) }
+        let (fixture, commands) = stackFixture()
+        defer { fixture.terminate() }
+        let d = StackDriver(stack: stack, commands: commands)
+        var failures: [String] = []
+        func check(_ name: String, _ got: [String], _ want: [String]) {
+            if got != want.map(d.text) { failures.append("\(name): pasted \(got), wanted \(want.map(d.text))") }
+        }
+        func start(_ order: StackOrder) {
+            stack.send(.setOrder(order))
+            stack.send(.start)
+        }
+        let five = ["1", "2", "3", "4", "5"]
+
+        // Five lines pasted five times in each order; the stack ends when empty.
+        for (order, want) in [(StackOrder.oldestFirst, five), (.newestFirst, Array(five.reversed()))] {
+            start(order)
+            for line in five where await d.copy("\(order.rawValue) \(line)") == nil { failures.append("\(order.rawValue) \(line): not added") }
+            check(order.rawValue, (0..<5).map { _ in d.paste() }, want.map { "\(order.rawValue) \($0)" })
+            if stack.isOn { failures.append("\(order.rawValue): the stack did not end when empty") }
+        }
+
+        // A copy during Oldest first: the pasteboard goes back to the oldest.
+        start(.oldestFirst)
+        await d.copy("during A")
+        let restore = await d.copy("during B")
+        if d.onBoard != d.text("during A") { failures.append("copy during Oldest first: pasteboard holds \(d.onBoard)") }
+        var pasted = [d.paste()]
+        await d.copy("during C")
+        pasted += [d.paste(), d.paste()]
+        check("copy during Oldest first", pasted, ["during A", "during B", "during C"])
+
+        // The order switched halfway.
+        start(.oldestFirst)
+        for line in five { await d.copy("switch \(line)") }
+        pasted = [d.paste(), d.paste()]
+        stack.send(.setOrder(.newestFirst))
+        pasted += (0..<3).map { _ in d.paste() }
+        check("order switched halfway", pasted, ["switch 1", "switch 2", "switch 5", "switch 4", "switch 3"])
+
+        // Quit with three left: the next is the third.
+        start(.oldestFirst)
+        for line in five { await d.copy("quit \(line)") }
+        check("before quitting", [d.paste(), d.paste()], ["quit 1", "quit 2"])
+        if stack.machine.entries.count != 3 { failures.append("before quitting: \(stack.machine.entries.count) left, wanted 3") }
+        finish(["failures": failures, "restore_ms": restore ?? -1, "expect_next": d.text("quit 3")], ok: failures.isEmpty)
+    }
+
+    /// The relaunch: the saved stack is back, its next item on the pasteboard, and the next paste is the right one.
+    private static func stackResume(app: AppDelegate) async {
+        guard let stack = app.stack, let expected = argument(after: "--expect") else { finish(["error": "no stack"], ok: false) }
+        let board = NSPasteboard(name: pasteboardName)
+        var failures: [String] = []
+        if !stack.isOn { failures.append("the stack is off after relaunch") }
+        if stack.machine.entries.count != 3 { failures.append("\(stack.machine.entries.count) left after relaunch, wanted 3") }
+        let onBoard = board.string(forType: .string) ?? ""
+        if onBoard != expected { failures.append("pasteboard holds \(onBoard), wanted \(expected)") }
+        stack.send(.pasteSeen)
+        let next = board.string(forType: .string) ?? ""
+        if !next.hasPrefix(expected.replacing("quit 3", with: "quit 4")) { failures.append("after one paste the pasteboard holds \(next)") }
+        stack.send(.end)
+        finish(["failures": failures, "next_after_relaunch": onBoard], ok: failures.isEmpty)
     }
 
     /// Lines of the fixture's output, filled on a background thread.

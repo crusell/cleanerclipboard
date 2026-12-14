@@ -11,6 +11,14 @@ public enum StackOrder: String, Codable, CaseIterable, Sendable {
         case .newestFirst: "Newest first"
         }
     }
+
+    /// The line under the order switch.
+    public var explanation: String {
+        switch self {
+        case .oldestFirst: "Pastes in the order you copied. The first thing you copied comes out first."
+        case .newestFirst: "Pastes in reverse. The last thing you copied comes out first."
+        }
+    }
 }
 
 /// Stack mode as a pure state machine: no clocks and no I/O. The app feeds it inputs and carries out its outputs.
@@ -73,6 +81,11 @@ public struct StackMachine: Codable, Hashable, Sendable {
     /// The item the next ⌘V pastes.
     public var next: Int64? {
         order == .oldestFirst ? entries.first : entries.last
+    }
+
+    /// What the Stack tab says is left: "3 to paste", or nothing to paste when the stack is empty or off.
+    public var countLabel: String {
+        entries.isEmpty ? "Nothing to paste" : "\(entries.count) to paste"
     }
 
     /// When the entry at this index is pasted: 1 is next. Rows stay in copy order and show this.

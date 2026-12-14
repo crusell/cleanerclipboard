@@ -5,6 +5,8 @@ import ClipStore
 /// An agent app: no Dock icon and no main window. The notch is the window.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var store: Store?
+    /// Stack mode; nil only when the store did not open.
+    private(set) var stack: StackController?
     nonisolated let index = SearchIndex()
     private var watcher: Watcher?
     let settings = Settings.shared
@@ -50,8 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let watcher = Watcher(pasteboard: place.pasteboard) { [weak self] capture, seen in
             self?.store(capture, seen: seen, in: store)
         }
+        // A copy that was not recorded took the pasteboard; our own writes are not copies.
+        watcher.onSkip = { [weak self] reason in
+            if reason != .types(.own) { self?.stack?.send(.unrecordedCopy) }
+        }
         watcher.start()
         self.watcher = watcher
+        setUpStack(store)
         setUpNotch()
         Bench.launched(app: self, failed: false)
     }
@@ -66,15 +73,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if case .added = insertion, let gone = try? store.applyRetention(retention) {
                 index.remove(gone)
             }
-            let kind = item.kind
-            Task { @MainActor [weak self] in self?.copied(kind) }
+            let kind = item.kind, id = item.id
+            Task { @MainActor [weak self] in
+                // The same thing copied twice is two entries: dedupe applies to the history only.
+                self?.stack?.send(.copied(id))
+                self?.copied(kind)
+            }
         case .tooLarge:
-            break
+            Task { @MainActor [weak self] in self?.stack?.send(.unrecordedCopy) }
         }
         onStored?(insertion, elapsed)
     }
 
     var watcherForBench: Watcher? { watcher }
+
+    // MARK: Stack mode
+
+    /// A stack that was on when the app quit carries on, with its next item back on the pasteboard.
+    private func setUpStack(_ store: Store) {
+        let stack = StackController(store: store, endsWhenEmpty: Bench.isRunning || settings.endsStackWhenEmpty) { [weak self] reps in
+            self?.paster.write(reps)
+        }
+        stack.watchesKeys = !Bench.isRunning
+        // A ⌘V in our own panel's search field is not a paste into another app.
+        stack.tap.ignores = { [weak self] in self?.panel.isOpen == true }
+        stack.onChange = { [weak self] in self?.stackChanged() }
+        access.onChange = { [weak self] in self?.stack?.accessChanged() }
+        self.stack = stack
+        stack.resume()
+    }
+
+    /// The watcher polls faster while a stack is on, and the notch shows the count left.
+    private func stackChanged() {
+        guard let stack else { return }
+        watcher?.stackIsOn = stack.isOn
+        guard Bench.showsNotch else { return }
+        status.setStack(stack.isOn ? stack.machine.entries.count : nil, noNotch: settings.noNotch)
+    }
 
     // MARK: The notch
 
@@ -84,7 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sensor.onMenu = { [weak self] event, view in self?.showMenu(event, in: view) }
         status.onOpen = sensor.onOpen
         status.onMenu = sensor.onMenu
-        panel.onClose = { [weak self] in self?.sensor.disarmUnderPointer() }
+        panel.onClose = { [weak self] in
+            self?.sensor.disarmUnderPointer()
+            self?.status.isCovered = false
+        }
         let workspace = NSWorkspace.shared.notificationCenter
         for (center, name) in [(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
                                (workspace, NSWorkspace.activeSpaceDidChangeNotification)] {
@@ -100,16 +138,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applySettings() {
         guard Bench.showsNotch else { return }
         if !Bench.isRunning {
-            let open = settings.shortcuts[.openPanel]
-            HotKeys.shared.set(open.map { [($0, { [weak self] in self?.panel.toggle() })] } ?? [])
+            let actions: [(ShortcutAction, () -> Void)] = [
+                (.openPanel, { [weak self] in self?.panel.toggle() }),
+                (.toggleStack, { [weak self] in self?.stack?.toggle() }),
+            ]
+            HotKeys.shared.set(actions.compactMap { action, run in settings.shortcuts[action].map { ($0, run) } })
+            stack?.endsWhenEmpty = settings.endsStackWhenEmpty
         }
         sensor.rebuild(hover: settings.opensOnHover, noNotch: settings.noNotch)
+        stackChanged()
         showMenuBarIcon(settings.showsMenuBarIcon && !Bench.isRunning)
     }
 
     private func screensChanged() {
         panel.close()
         status.hide()
+        status.refresh()
         applySettings()
     }
 
@@ -120,11 +164,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// One per opening. Accessibility access is re-checked here.
     private func makeModel() -> HistoryModel? {
-        guard let store else { return nil }
+        guard let store, let stack else { return nil }
         access.check()
         status.hide()
+        status.isCovered = true
+        let stackModel = StackModel(controller: stack, store: store, trusted: access.trusted && !Bench.pretendsUntrusted,
+                                    shortcut: settings.shortcuts[.toggleStack]?.display)
+        stackModel.onAskForAccess = { [weak self] in self?.askForAccess() }
         let model = HistoryModel(store: store, index: index, notRecorded: paster.pasteboard.accessBehavior != .alwaysAllow,
-                                 shortcut: settings.shortcuts[.openPanel]?.display)
+                                 shortcut: settings.shortcuts[.openPanel]?.display, stack: stackModel)
+        model.onDelete = { [weak self] id in self?.stack?.send(.remove(id)) }
         model.onPaste = { [weak self] item, plain in self?.paste(item, plain: plain) }
         model.onCopy = { [weak self] item in self?.copyWithoutPasting(item) }
         model.onReveal = { [weak self] item in self?.reveal(item) }
@@ -147,7 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screen = panel.panel?.screen ?? NSScreen.underPointer
         panel.close()
         guard put(item, plain: plain) else { return false }
-        if paster.pressPaste() { return true }
+        if paster.pressPaste() {
+            // Our own ⌘V does not consume the stack; once the app has read the item, the next one goes back.
+            if stack?.isOn == true {
+                Task { [weak self] in
+                    try? await Task.sleep(for: PasteTap.readDelay)
+                    self?.stack?.send(.historyPasted)
+                }
+            }
+            return true
+        }
+        // The person presses ⌘V for this one, then the stack carries on.
+        stack?.send(.unrecordedCopy)
         // Said even with the pill switched off: without it nothing would happen that the person can see.
         if let screen { status.show(.pressPaste, on: screen, noNotch: .pill) }
         return false
@@ -156,7 +216,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func copyWithoutPasting(_ item: Item) {
         let screen = panel.panel?.screen ?? NSScreen.underPointer
         panel.close()
-        guard put(item, plain: false), settings.confirmsCopies, let screen else { return }
+        guard put(item, plain: false) else { return }
+        stack?.send(.unrecordedCopy)
+        guard settings.confirmsCopies, let screen else { return }
         status.show(.copied(item.kind), on: screen, noNotch: settings.noNotch)
     }
 
@@ -180,6 +242,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         index.upsert(Ranker.Entry(used, appName: used.source.flatMap(AppNames.shared.name)))
         watcher?.noteActivity()
         return true
+    }
+
+    /// The system asks; the Stack tab says why.
+    private func askForAccess() {
+        panel.close()
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
     private func reveal(_ item: Item) {

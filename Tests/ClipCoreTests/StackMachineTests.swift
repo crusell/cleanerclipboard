@@ -207,4 +207,20 @@ import Testing
         let m = StackMachine(isOn: false, order: .oldestFirst, entries: [1], lastPasted: 1, pasteboardIsForeign: true, endsWhenEmpty: true)
         #expect(m == StackMachine())
     }
+
+    @Test func countLabelSaysWhatIsLeft() {
+        #expect(StackMachine().countLabel == "Nothing to paste")
+        #expect(stack(copies: [1, 2, 3]).countLabel == "3 to paste")
+    }
+
+    /// Five copies, two pasted in each order, then the order switched: the next paste comes from the other end.
+    @Test func orderSwitchedHalfway() {
+        var m = stack(copies: [1, 2, 3, 4, 5])
+        #expect(m.handle(.pasteSeen) == [.load(2), .showCount(4)])
+        #expect(m.handle(.pasteSeen) == [.load(3), .showCount(3)])
+        #expect(m.handle(.setOrder(.newestFirst)) == [.load(5)])
+        #expect(m.handle(.pasteSeen) == [.load(4), .showCount(2)])
+        #expect(m.handle(.pasteSeen) == [.load(3), .showCount(1)])
+        #expect(m.handle(.pasteSeen) == [.ended])
+    }
 }

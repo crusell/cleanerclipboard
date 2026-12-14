@@ -47,6 +47,11 @@ final class Settings {
         didSet { save(showsMenuBarIcon, "ShowsMenuBarIcon") }
     }
 
+    /// "End the stack when it is empty".
+    var endsStackWhenEmpty: Bool {
+        didSet { save(endsStackWhenEmpty, "EndsStackWhenEmpty") }
+    }
+
     init(_ defaults: UserDefaults) {
         self.defaults = defaults
         shortcuts = defaults.data(forKey: "Shortcuts")
@@ -56,6 +61,7 @@ final class Settings {
         confirmsCopies = defaults.object(forKey: "ConfirmsCopies") as? Bool ?? true
         noNotch = defaults.string(forKey: "NoNotch").flatMap(NoNotch.init(rawValue:)) ?? .pill
         showsMenuBarIcon = defaults.object(forKey: "ShowsMenuBarIcon") as? Bool ?? false
+        endsStackWhenEmpty = defaults.object(forKey: "EndsStackWhenEmpty") as? Bool ?? true
     }
 
     private func save(_ value: Bool, _ key: String) {

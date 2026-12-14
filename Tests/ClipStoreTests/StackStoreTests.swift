@@ -54,4 +54,20 @@ import Testing
         try store.delete([a])
         #expect(try store.loadStack()?.entries == [b])
     }
+
+    /// Five copies in Oldest first, two pasted, then quit: after relaunch the third is put back on the pasteboard.
+    @Test func quitWithThreeLeft() throws {
+        let store = try open()
+        let ids = try (1...5).map { try #require(added(try store.insert(text("line \($0)")))).id }
+        var machine = StackMachine()
+        _ = machine.handle(.start)
+        for id in ids { _ = machine.handle(.copied(id)) }
+        _ = machine.handle(.pasteSeen)
+        _ = machine.handle(.pasteSeen)
+        try store.saveStack(machine)
+
+        var restored = try #require(try open().loadStack())
+        #expect(restored.resume() == [.load(ids[2]), .showCount(3)])
+        #expect(restored.handle(.pasteSeen) == [.load(ids[3]), .showCount(2)])
+    }
 }

@@ -1,7 +1,7 @@
 // Copies on request, for `CleanerClipboard --bench-capture`, and has a paste target that reports what was pasted into
 // it, for `--bench-paste`.
 //   --pasteboard <name>   copies to (and pastes from) this named pasteboard instead of the general one
-//   --commands            takes one command per line: text, rtf, image, file, link, concealed, report, quit
+//   --commands            takes one command per line: text, rtf, image, file, link, concealed, line <text>, report, quit
 //   --window              shows the window with the paste target
 // `report` prints {"pasted": the last pasted text, "pastes": [[{"type", "sha256"}] for each paste]}.
 import AppKit
@@ -93,6 +93,8 @@ func copy(_ command: String) {
     case "concealed":
         pasteboard.setString("Fixture secret \(stamp)", forType: .string)
         pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    case _ where command.hasPrefix("line "):
+        pasteboard.setString(String(command.dropFirst(5)), forType: .string)
     case "report":
         let data = try! JSONSerialization.data(withJSONObject: ["pasted": target.text, "pastes": target.pastes])
         print(String(decoding: data, as: UTF8.self))

@@ -6,7 +6,7 @@
 |---|---|
 | `ClipCore` | Pure decisions, Foundation only: items and kinds, which pasteboard types to keep, ignore rules, poll rates, dedupe hashing, retention, search and ordering, stack mode, notch geometry, shortcuts |
 | `ClipStore` | The history on disk: a thin SQLite wrapper, the vault (AES-GCM with a Keychain key), blob files, thumbnails, the in-memory search index and the saved stack |
-| `CleanerClipboard` | The app: watching the pasteboard, the notch panel, pasting, and later stack mode and settings |
+| `CleanerClipboard` | The app: watching the pasteboard, the notch panel, pasting, stack mode, and later settings |
 | `ClipFixture` | Copies on request for the benchmarks; not part of the app bundle |
 
 ## Watching the pasteboard
@@ -23,6 +23,15 @@ On a change it reads the type list and skips the copy when it is our own write, 
 - `NotchStatus`: the closed states, a second small black window shown only for a moment: the notch widened after a copy, or the pill on a display without a notch.
 - `Paster`: writes every stored representation plus the marker type, then posts ⌘V with the key that types "v" in the current layout. Without Accessibility access it only writes, and the notch says "Copied. Press ⌘V."
 - Settings read now (their window comes later): open on hover (on), confirmation after a copy (on), display without a notch (pill), menu bar icon (off), the open shortcut (⇧⌘V).
+
+## Stack mode
+
+- `StackController` feeds the pure `StackMachine` (in `ClipCore`) and carries out its outputs: each `load` puts that item back on the pasteboard with our marker, so the pasteboard always holds the next item. The machine is saved to the store on every change and restored at launch, when its next item is put back on the pasteboard.
+- Inputs come from the watcher (a recorded copy, including one already in the history, is a new entry; a copy that was not recorded marks the pasteboard as foreign), from the panel (a history paste, ⌘C in the panel, a delete, the order switch, start, end, removing a row) and from `PasteTap`.
+- `PasteTap`: a key-down event tap, installed only while a stack is on and removed when it ends. Its callback checks for exactly ⌘ and the key that types "v" in the current layout, ignores events this app posted (its own history paste) and ⌘V in its own panel, stores nothing, and returns every event untouched. 120 ms after a ⌘V it reports the paste, so the app in front has read the pasteboard first. It is a listen-only tap when Input Monitoring is already granted, otherwise an active tap covered by Accessibility access; neither is created without its grant, so no prompt appears. Without Accessibility access the Stack tab says so and offers the system prompt.
+- Limits: a paste chosen from an Edit menu or a context menu is not seen, so the same item pastes again until a ⌘V is seen. While secure input is on, macOS hides keys from taps, so the stack does not move on.
+- The notch stays 70 pt wider on each side while a stack is on, with the count left to paste in lime; displays without a notch show the pill. A copy's confirmation shows over it for a moment.
+- `--bench-stack` checks the wiring against `ClipFixture` with no grant: it stands in for each ⌘V by reading the pasteboard as the app in front would, then reporting the paste as the tap does. `--bench-idle` fails if the process owns any event tap while no stack is on.
 
 ## Storage
 

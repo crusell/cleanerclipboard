@@ -2,29 +2,88 @@ import AppKit
 import ClipCore
 import SwiftUI
 
-/// The closed states: the notch widened for a moment after a copy, or the pill at the top centre of a
-/// display without a notch. A small black window, shown only while there is something to say.
+/// The closed states: the notch widened for a moment after a copy, or kept wider while a stack is on; or the
+/// pill at the top centre of a display without a notch. A small black window, shown only while there is
+/// something to say. A passing message shows over the stack count, which comes back after it.
 final class NotchStatus {
     enum Message: Equatable {
         case copied(Kind)
         /// Without Accessibility access the item is on the pasteboard and the person presses ⌘V.
         case pressPaste
+        /// A stack is on with this many left to paste. Stays until the stack ends.
+        case stack(Int)
     }
 
     static let ear: CGFloat = 10
     var onOpen: (NSScreen) -> Void = { _ in }
     var onMenu: (NSEvent, NSView) -> Void = { _, _ in }
-    /// What is showing, if anything.
+    /// The passing message showing, if any.
     private(set) var message: Message?
+    /// While the panel is open nothing is shown: the panel covers the notch.
+    var isCovered = false {
+        didSet { if isCovered != oldValue { refresh() } }
+    }
+    private var messagePlace: (NSScreen, Settings.NoNotch)?
+    private var stack: (count: Int, noNotch: Settings.NoNotch)?
     private var window: NSPanel?
+    /// What the window shows, and where.
+    private var shown: (Message, NSScreen, Settings.NoNotch)?
     private var hiding: Task<Void, Never>?
 
     func show(_ message: Message, on screen: NSScreen, noNotch: Settings.NoNotch) {
+        hiding?.cancel()
+        self.message = message
+        messagePlace = (screen, noNotch)
+        refresh()
+        hiding = Task { [weak self] in
+            try? await Task.sleep(for: message == .pressPaste ? .seconds(2) : .milliseconds(1_200))
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
+    /// The stack count beside the notch, on the display the pointer is on; nil when no stack is on.
+    func setStack(_ count: Int?, noNotch: Settings.NoNotch) {
+        stack = count.map { ($0, noNotch) }
+        refresh()
+    }
+
+    /// Ends the passing message; the stack count, if any, stays.
+    func hide() {
+        hiding?.cancel()
+        hiding = nil
+        message = nil
+        messagePlace = nil
+        refresh()
+    }
+
+    /// Shows what should be showing now, on the current displays.
+    func refresh() {
+        var wanted: (Message, NSScreen, Settings.NoNotch)?
+        if !isCovered {
+            if let message, let place = messagePlace {
+                wanted = (message, place.0, place.1)
+            } else if let stack, let screen = NSScreen.underPointer {
+                wanted = (.stack(stack.count), screen, stack.noNotch)
+            }
+        }
+        if let wanted, let shown, wanted.0 == shown.0, wanted.1 === shown.1, wanted.2 == shown.2, window != nil { return }
+        window?.orderOut(nil)
+        window = nil
+        shown = nil
+        guard let wanted else { return }
+        present(wanted.0, on: wanted.1, noNotch: wanted.2)
+    }
+
+    private func present(_ message: Message, on screen: NSScreen, noNotch: Settings.NoNotch) {
         let geometry = screen.geometry
         guard geometry.hasNotch || noNotch == .pill else { return }
-        hide()
         let ear = geometry.hasNotch ? Self.ear : 0
-        let shape = message == .pressPaste ? geometry.copied(pillWidth: 170) : geometry.copied
+        let shape = switch message {
+        case .pressPaste: geometry.copied(pillWidth: 170)
+        case .stack: geometry.stack
+        case .copied: geometry.copied
+        }
         let frame = shape.insetBy(dx: -ear, dy: 0)
         let window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isOpaque = false
@@ -48,20 +107,7 @@ final class NotchStatus {
         }
         window.orderFrontRegardless()
         self.window = window
-        self.message = message
-        hiding = Task { [weak self] in
-            try? await Task.sleep(for: message == .pressPaste ? .seconds(2) : .milliseconds(1_200))
-            guard !Task.isCancelled else { return }
-            self?.hide()
-        }
-    }
-
-    func hide() {
-        hiding?.cancel()
-        hiding = nil
-        window?.orderOut(nil)
-        window = nil
-        message = nil
+        shown = (message, screen, noNotch)
     }
 }
 
@@ -90,9 +136,15 @@ private struct StatusView: View {
                         tick
                     case .pressPaste:
                         Text("Copied. Press ⌘V.").fontWeight(.semibold)
+                    case .stack(let count):
+                        StackSymbol(size: 11)
+                        Text("Stack")
+                        Spacer(minLength: 0)
+                        CountBadge(count: count, height: 16, size: 11)
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.leading, 10)
+                .padding(.trailing, message.isStack ? 5 : 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Capsule().fill(.black))
             }
@@ -110,6 +162,11 @@ private struct StatusView: View {
             }
         case .pressPaste:
             Text("Copied.").fontWeight(.semibold)
+        case .stack:
+            HStack(spacing: 7) {
+                StackSymbol(size: 12)
+                Text("Stack")
+            }
         }
     }
 
@@ -122,11 +179,42 @@ private struct StatusView: View {
             }
         case .pressPaste:
             Text("Press ⌘V").fontWeight(.semibold)
+        case .stack(let count):
+            CountBadge(count: count, height: 20, size: 12)
         }
     }
 
     private var tick: some View {
         Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.lime)
+    }
+}
+
+extension NotchStatus.Message {
+    var isStack: Bool { if case .stack = self { true } else { false } }
+}
+
+/// The count left to paste, in lime: it is what the next paste will be.
+private struct CountBadge: View {
+    let count: Int
+    let height: CGFloat
+    let size: CGFloat
+
+    var body: some View {
+        Text("\(count)")
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(Color.ink)
+            .padding(.horizontal, height / 2 - size / 2.4)
+            .frame(minWidth: height, minHeight: height)
+            .background(Color.lime, in: Capsule())
+            .accessibilityLabel("\(count) to paste")
+    }
+}
+
+struct StackSymbol: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "square.3.layers.3d").font(.system(size: size))
     }
 }
 
