@@ -50,6 +50,15 @@ final class StackModel {
         controller.toggle()
     }
 
+    /// The row being dragged, and the row it would land on.
+    var dragging: Int?
+    var dropTarget: Int?
+
+    func move(from: Int, to: Int) {
+        controller.send(.moveEntry(from: from, to: to))
+        selection = to
+    }
+
     func remove(at index: Int) {
         controller.send(.removeEntry(at: index))
         let count = machine.entries.count
@@ -64,7 +73,9 @@ final class StackModel {
         case 126, 125:
             guard count > 0 else { return true }
             let at = selectedIndex ?? 0
-            selection = min(max(at + (event.keyCode == 126 ? -1 : 1), 0), count - 1)
+            let to = min(max(at + (event.keyCode == 126 ? -1 : 1), 0), count - 1)
+            // ⌥⌘↑ ⌥⌘↓ move the selected row, as dragging does.
+            if command, event.modifierFlags.contains(.option) { move(from: at, to: to) } else { selection = to }
         case 51 where command:
             if let index = selectedIndex { remove(at: index) }
         default:
@@ -155,8 +166,24 @@ struct StackView: View {
                     ForEach(Array(entries.enumerated()), id: \.offset) { index, id in
                         if let item = model.item(id) {
                             StackRow(item: item, turn: model.machine.turn(ofEntryAt: index) ?? 0, selected: index == selected)
+                                .overlay(alignment: model.dragging.map { $0 < index } == true ? .bottom : .top) {
+                                    if model.dropTarget == index, model.dragging != index {
+                                        Capsule().fill(Color.lime).frame(height: 2).padding(.horizontal, 10)
+                                    }
+                                }
+                                .opacity(model.dragging == index ? 0.4 : 1)
                                 .id(index)
                                 .onTapGesture { model.selection = index }
+                                .onDrag {
+                                    model.dragging = index
+                                    let provider = NSItemProvider()
+                                    provider.registerDataRepresentation(forTypeIdentifier: StackRowDrop.type, visibility: .ownProcess) { done in
+                                        done(Data(), nil)
+                                        return nil
+                                    }
+                                    return provider
+                                }
+                                .onDrop(of: [StackRowDrop.type], delegate: StackRowDrop(model: model, index: index))
                         }
                     }
                 }
@@ -182,6 +209,7 @@ struct StackView: View {
             Hint(key: "⌘C", label: "Add to the stack")
             Hint(key: "⌘V", label: "Paste the next one")
             Hint(key: "⌘⌫", label: "Remove")
+            Hint(key: "Drag", label: "Reorder")
             Hint(key: "Esc", label: model.machine.isOn ? "Close, the stack stays on" : "Close")
             Spacer()
         }
@@ -189,6 +217,31 @@ struct StackView: View {
         .foregroundStyle(Color.grey)
         .padding(.horizontal, 6)
         .frame(height: 30)
+    }
+}
+
+/// A row dropped on another row takes its place.
+struct StackRowDrop: DropDelegate {
+    static let type = "org.cleanerclipboard.stack-row"
+    let model: StackModel
+    let index: Int
+
+    func dropEntered(info: DropInfo) { model.dropTarget = index }
+
+    func dropExited(info: DropInfo) {
+        if model.dropTarget == index { model.dropTarget = nil }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            model.dragging = nil
+            model.dropTarget = nil
+        }
+        guard let from = model.dragging else { return false }
+        model.move(from: from, to: index)
+        return true
     }
 }
 

@@ -35,6 +35,24 @@ final class Paster {
         pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType(TypeFilter.ownMarker))
     }
 
+    /// Placeholder text, as plain text and as rich text with a bold headline. No marker: it is a copy like
+    /// any other, so it is kept in the history.
+    func write(placeholder text: PlaceholderText) {
+        let rich = NSMutableAttributedString()
+        let body = NSFont(name: "Helvetica Neue", size: 13) ?? .systemFont(ofSize: 13)
+        let bold = NSFont(name: "Helvetica Neue Bold", size: 20) ?? .boldSystemFont(ofSize: 20)
+        if let headline = text.headline {
+            rich.append(NSAttributedString(string: headline, attributes: [.font: bold]))
+        }
+        for paragraph in text.paragraphs {
+            if rich.length > 0 { rich.append(NSAttributedString(string: "\n\n", attributes: [.font: body])) }
+            rich.append(NSAttributedString(string: paragraph, attributes: [.font: body]))
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(text.plain, forType: .string)
+        if let rtf = rich.rtf(from: NSRange(location: 0, length: rich.length)) { pasteboard.setData(rtf, forType: .rtf) }
+    }
+
     /// Posts ⌘V key down and up to the session. Needs Accessibility access; false without it.
     @discardableResult
     func pressPaste() -> Bool {

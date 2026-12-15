@@ -44,6 +44,8 @@ public struct StackMachine: Codable, Hashable, Sendable {
         case remove(Int64)
         /// One row of the stack was removed.
         case removeEntry(at: Int)
+        /// One row was dragged to another place: `to` is where it ends up.
+        case moveEntry(from: Int, to: Int)
     }
 
     public enum Output: Hashable, Sendable {
@@ -173,6 +175,13 @@ public struct StackMachine: Codable, Hashable, Sendable {
         case .removeEntry(let index):
             guard entries.indices.contains(index) else { return [] }
             return removing { $0.remove(at: index) }
+
+        case .moveEntry(let from, let to):
+            guard isOn, from != to, entries.indices.contains(from), entries.indices.contains(to) else { return [] }
+            let before = next
+            entries.insert(entries.remove(at: from), at: to)
+            // The pasteboard always holds the next item.
+            return next != before ? next.map { [.load($0)] } ?? [] : []
         }
     }
 

@@ -149,10 +149,10 @@ private struct OnboardingView: View {
 
     private var shortcuts: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Two shortcuts").font(.headline)
+            Text("Shortcuts").font(.headline)
             ForEach(ShortcutAction.allCases, id: \.self) { action in
                 HStack(spacing: 10) {
-                    Text(Settings.shared.shortcuts[action]?.display ?? "None").foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                    Text(Settings.shared.shortcuts[action]?.display ?? "None").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
                     Text(action.label)
                 }
                 .accessibilityElement(children: .combine)

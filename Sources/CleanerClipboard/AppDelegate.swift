@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Writes to the watched pasteboard; benchmarks may point it elsewhere.
     var paster = Paster(pasteboard: Bench.storePlace.pasteboard)
     private(set) lazy var panel = PanelController { [weak self] in self?.makeModel() }
+    private let placeholder = PlaceholderController()
     let status = NotchStatus()
     private let sensor = HoverSensor()
     private var statusItem: NSStatusItem?
@@ -153,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let actions: [(ShortcutAction, () -> Void)] = [
                 (.openPanel, { [weak self] in self?.panel.toggle() }),
                 (.toggleStack, { [weak self] in self?.stack?.toggle() }),
+                (.placeholder, { [weak self] in self?.togglePlaceholder() }),
             ]
             HotKeys.shared.set(actions.compactMap { action, run in settings.shortcuts[action].map { ($0, run) } })
             stack?.endsWhenEmpty = settings.endsStackWhenEmpty
@@ -242,6 +244,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Said even with the pill switched off: without it nothing would happen that the person can see.
         if let screen { status.show(.pressPaste, on: screen, noNotch: .pill) }
         return false
+    }
+
+    /// The strip at the notch that writes placeholder text.
+    private func togglePlaceholder() {
+        panel.close()
+        placeholder.onPaste = { [weak self] text, screen in self?.paste(text, on: screen) }
+        placeholder.toggle(style: settings.placeholderStyle, topic: settings.placeholderTopic)
+    }
+
+    /// On the pasteboard as a copy, then ⌘V. Without Accessibility access the notch says to press ⌘V.
+    private func paste(_ text: PlaceholderText, on screen: NSScreen?) {
+        paster.write(placeholder: text)
+        watcher?.noteActivity()
+        if !paster.pressPaste(), let screen { status.show(.pressPaste, on: screen, noNotch: .pill) }
     }
 
     private func copyWithoutPasting(_ item: Item) {

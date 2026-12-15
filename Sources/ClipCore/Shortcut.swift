@@ -24,24 +24,30 @@ public struct Shortcut: Codable, Hashable, Sendable {
     }
 }
 
-/// The two things a shortcut can do.
+/// The things a shortcut can do.
 public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
-    case openPanel, toggleStack
+    case openPanel, toggleStack, placeholder
 
     public var label: String {
         switch self {
         case .openPanel: "Open the history"
         case .toggleStack: "Start or end a stack"
+        case .placeholder: "Write placeholder text"
         }
     }
 
-    /// ⇧⌘V and ⌃⌘V.
+    /// ⇧⌘V, ⌃⌘V and ⌃⌥⌘L.
     public var defaultShortcut: Shortcut {
         switch self {
         case .openPanel: Shortcut(keyCode: 0x09, modifiers: Shortcut.shift | Shortcut.command, key: "V")
         case .toggleStack: Shortcut(keyCode: 0x09, modifiers: Shortcut.control | Shortcut.command, key: "V")
+        case .placeholder: Shortcut(keyCode: 0x25, modifiers: Shortcut.control | Shortcut.option | Shortcut.command, key: "L")
         }
     }
+
+    /// Added after 0.1, when a cleared shortcut was saved as a missing one: missing from settings saved then,
+    /// these get their default.
+    static let addedLater: Set<ShortcutAction> = [.placeholder]
 }
 
 // MARK: Recording
@@ -73,7 +79,7 @@ extension Shortcut {
 
 /// Which shortcut each action has. A shortcut belongs to one action at most, and any can be cleared.
 public struct ShortcutTable: Equatable, Sendable {
-    public static let defaults = ShortcutTable(saved: Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0.rawValue, $0.defaultShortcut) }))
+    public static let defaults = ShortcutTable(saved: Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0.rawValue, Optional($0.defaultShortcut)) }))
 
     private var shortcuts: [ShortcutAction: Shortcut]
 
@@ -86,14 +92,20 @@ public struct ShortcutTable: Equatable, Sendable {
         }
     }
 
-    /// The form that is saved. A cleared action is missing; with nothing saved yet, use `defaults`.
-    public var saved: [String: Shortcut] {
-        Dictionary(uniqueKeysWithValues: shortcuts.map { ($0.key.rawValue, $0.value) })
+    /// The form that is saved: every action, a cleared one as nil. With nothing saved yet, use `defaults`.
+    public var saved: [String: Shortcut?] {
+        Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0.rawValue, shortcuts[$0]) })
     }
 
-    public init(saved: [String: Shortcut]) {
-        shortcuts = Dictionary(uniqueKeysWithValues: saved.compactMap { name, shortcut in
-            ShortcutAction(rawValue: name).map { ($0, shortcut) }
-        })
+    public init(saved: [String: Shortcut?]) {
+        shortcuts = [:]
+        for (name, shortcut) in saved {
+            if let action = ShortcutAction(rawValue: name), let shortcut { shortcuts[action] = shortcut }
+        }
+        // Missing from older settings: the default, unless another action already has those keys.
+        for action in ShortcutAction.addedLater where !saved.keys.contains(action.rawValue) {
+            let shortcut = action.defaultShortcut
+            if !shortcuts.values.contains(where: { $0.isSameKeys(as: shortcut) }) { shortcuts[action] = shortcut }
+        }
     }
 }

@@ -115,6 +115,17 @@ private struct SettingsView: View {
                 Text("Everything stays on this Mac. The network is used only to check for updates.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Placeholder text") {
+                shortcutRow(.placeholder)
+                Picker("Style", selection: $settings.placeholderStyle) {
+                    ForEach(PlaceholderStyle.allCases, id: \.self) { Text($0.label) }
+                }
+                if settings.placeholderStyle == .appleIntelligence {
+                    TextField("Topic", text: $settings.placeholderTopic, prompt: Text("Anything"))
+                }
+                Text("Type 1 to 9 for paragraphs, the same digit twice for no headline, and ⇥ for another style.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Updates") {
                 Toggle("Check for updates automatically", isOn: $checksForUpdates)
                     .onChange(of: checksForUpdates) { _, on in actions.updater?.automaticallyChecks = on }

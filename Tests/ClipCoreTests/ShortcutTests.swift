@@ -38,4 +38,17 @@ import Testing
         #expect(restored[.toggleStack] == ShortcutAction.toggleStack.defaultShortcut)
         #expect(ShortcutTable(saved: ["unknown": ShortcutAction.openPanel.defaultShortcut]) == ShortcutTable(saved: [:]))
     }
+
+    /// Settings saved by 0.1 have no placeholder entry: it gets its default, unless those keys are taken.
+    @Test func olderSettingsGetTheNewShortcut() {
+        let old: [String: Shortcut?] = ["openPanel": ShortcutAction.openPanel.defaultShortcut]
+        let table = ShortcutTable(saved: old)
+        #expect(table[.toggleStack] == nil)
+        #expect(table[.placeholder] == ShortcutAction.placeholder.defaultShortcut)
+        let taken = ShortcutTable(saved: ["openPanel": ShortcutAction.placeholder.defaultShortcut])
+        #expect(taken[.placeholder] == nil)
+        var cleared = ShortcutTable.defaults
+        cleared[.placeholder] = nil
+        #expect(ShortcutTable(saved: cleared.saved)[.placeholder] == nil)
+    }
 }

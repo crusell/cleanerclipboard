@@ -46,6 +46,8 @@ import Testing
             settings.skipsPrivate = false
             settings.ignoredApps = ["com.example.vault"]
             settings.guideSeen = true
+            settings.placeholderStyle = .fika
+            settings.placeholderTopic = "Boats"
             #expect(changes == 10)
 
             let read = Settings(defaults)
@@ -58,6 +60,8 @@ import Testing
             #expect(!read.endsStackWhenEmpty)
             #expect(read.retention == Retention(age: .forever, maxCount: 5_000))
             #expect(!read.skipsPrivate)
+            #expect(read.placeholderStyle == .fika)
+            #expect(read.placeholderTopic == "Boats")
             #expect(read.ignoredApps == ["com.example.vault"])
             #expect(read.guideSeen)
         }

@@ -83,6 +83,16 @@ final class Settings {
         }
     }
 
+    /// The style the placeholder text starts in.
+    var placeholderStyle: PlaceholderStyle {
+        didSet { defaults.set(placeholderStyle.rawValue, forKey: "PlaceholderStyle") }
+    }
+
+    /// What Apple Intelligence writes about; empty lets it choose.
+    var placeholderTopic: String {
+        didSet { defaults.set(placeholderTopic, forKey: "PlaceholderTopic") }
+    }
+
     /// The welcome guide was closed by the person, so it does not open at launch again.
     var guideSeen: Bool {
         didSet { defaults.set(guideSeen, forKey: "GuideSeen") }
@@ -94,7 +104,7 @@ final class Settings {
     init(_ defaults: UserDefaults) {
         self.defaults = defaults
         shortcuts = defaults.data(forKey: "Shortcuts")
-            .flatMap { try? JSONDecoder().decode([String: Shortcut].self, from: $0) }
+            .flatMap { try? JSONDecoder().decode([String: Shortcut?].self, from: $0) }
             .map(ShortcutTable.init(saved:)) ?? .defaults
         opensOnHover = defaults.object(forKey: "OpensOnHover") as? Bool ?? true
         confirmsCopies = defaults.object(forKey: "ConfirmsCopies") as? Bool ?? true
@@ -107,6 +117,8 @@ final class Settings {
         skipsPrivate = defaults.object(forKey: "SkipsPrivate") as? Bool ?? true
         ignoredApps = (defaults.stringArray(forKey: "IgnoredApps")).map(Set.init) ?? IgnoreRules.defaultApps
         guideSeen = defaults.bool(forKey: "GuideSeen")
+        placeholderStyle = defaults.string(forKey: "PlaceholderStyle").flatMap(PlaceholderStyle.init(rawValue:)) ?? .classic
+        placeholderTopic = defaults.string(forKey: "PlaceholderTopic") ?? ""
     }
 
     private func save(_ value: Bool, _ key: String) {
