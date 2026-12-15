@@ -11,7 +11,7 @@ final class Settings {
 
     /// What a display without a notch shows.
     enum NoNotch: String, CaseIterable {
-        /// A pill at the top centre after a copy, and hover there opens the panel.
+        /// A small pill at the top centre, standing in for the notch: it shows copies, and a click or hover opens the panel.
         case pill
         /// No pill and no hover.
         case shortcutOnly

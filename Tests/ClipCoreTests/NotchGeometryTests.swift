@@ -13,6 +13,7 @@ let external = ScreenInfo(frame: CGRect(x: 1512, y: 200, width: 2560, height: 14
         let g = NotchGeometry(builtIn)
         #expect(g.notch == CGRect(x: 661, y: 950, width: 190, height: 32))
         #expect(g.hoverArea == g.notch)
+        #expect(g.restingPill == nil)
         #expect(g.copied(pillWidth: 170) == g.copied)
         #expect(g.copied == CGRect(x: 581, y: 950, width: 350, height: 32))
         #expect(g.stack == CGRect(x: 591, y: 950, width: 330, height: 32))
@@ -24,7 +25,10 @@ let external = ScreenInfo(frame: CGRect(x: 1512, y: 200, width: 2560, height: 14
         let g = NotchGeometry(external)
         #expect(g.notch == nil && !g.hasNotch)
         // Top centre: the screen's middle is at 2792 and its top at 1640.
-        #expect(g.hoverArea == CGRect(x: 2732, y: 1638, width: 120, height: 2))
+        #expect(g.restingPill == CGRect(x: 2756, y: 1617, width: 72, height: 18))
+        #expect(g.hoverArea == CGRect(x: 2756, y: 1617, width: 72, height: 23))
+        // The copied pill covers the resting one.
+        #expect(g.copied.contains(g.restingPill!))
         #expect(g.copied == CGRect(x: 2737, y: 1611, width: 110, height: 24))
         #expect(g.stack == g.copied)
         #expect(g.copied(pillWidth: 170) == CGRect(x: 2707, y: 1611, width: 170, height: 24))

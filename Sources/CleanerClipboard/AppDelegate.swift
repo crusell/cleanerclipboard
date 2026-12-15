@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onClose = { [weak self] in
             self?.sensor.disarmUnderPointer()
             self?.status.isCovered = false
+            self?.sensor.isCovered = false
         }
         let workspace = NSWorkspace.shared.notificationCenter
         for (center, name) in [(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
@@ -200,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         access.check()
         status.hide()
         status.isCovered = true
+        sensor.isCovered = true
         let stackModel = StackModel(controller: stack, store: store, trusted: access.trusted && !Bench.pretendsUntrusted,
                                     shortcut: settings.shortcuts[.toggleStack]?.display)
         stackModel.onAskForAccess = { [weak self] in self?.askForAccess() }
@@ -250,7 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func togglePlaceholder() {
         panel.close()
         placeholder.onPaste = { [weak self] text, screen in self?.paste(text, on: screen) }
+        placeholder.onClose = { [weak self] in self?.sensor.isCovered = false }
         placeholder.toggle(style: settings.placeholderStyle, topic: settings.placeholderTopic)
+        if placeholder.isOpen { sensor.isCovered = true }
     }
 
     /// On the pasteboard as a copy, then ⌘V. Without Accessibility access the notch says to press ⌘V.
@@ -293,11 +297,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Adds the app to the Accessibility list and opens that list. The system prompt alone is not enough:
     /// it is shown once per app, and it opens behind the floating guide, so the button seemed to do nothing.
+    /// Asking to post events, which is what the paste needs, also puts the app in the list when the prompt
+    /// was already used up. The list opens a moment later, once the app is in it.
     private func askForAccess() {
         panel.close()
         OnboardingWindow.shared.stopFloating()
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        SystemSettings.openAccessibility()
+        _ = CGRequestPostEventAccess()
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            SystemSettings.openAccessibility()
+        }
     }
 
     private func reveal(_ item: Item) {

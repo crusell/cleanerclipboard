@@ -19,20 +19,25 @@ final class HoverSensor {
         }
     }
 
+    /// The resting pills, hidden while the panel or the placeholder strip covers the top centre.
+    private var pills: [NSView] = []
+    var isCovered = false {
+        didSet { for pill in pills { pill.isHidden = isCovered } }
+    }
+
     /// Rebuilt when displays, Spaces or the settings change. Under a notch the sensor stays for clicks even
-    /// with hover off; at the top centre it exists only for the pill with hover on and a visible menu bar.
+    /// with hover off. Without a notch it shows the resting pill, for clicks and hover, when the pill is on
+    /// and the menu bar is visible.
     func rebuild(hover: Bool, noNotch: Settings.NoNotch) {
         for window in windows { window.orderOut(nil) }
         windows = []
+        pills = []
         for screen in NSScreen.screens {
             let geometry = screen.geometry
-            let hovers: Bool
-            if geometry.hasNotch {
-                hovers = hover
-            } else {
-                guard noNotch == .pill, hover, screen.showsMenuBar else { continue }
-                hovers = true
+            if !geometry.hasNotch {
+                guard noNotch == .pill, screen.showsMenuBar else { continue }
             }
+            let hovers = hover
             let window = NSPanel(contentRect: geometry.hoverArea, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -48,6 +53,15 @@ final class HoverSensor {
             }
             view.onClick = { [weak self, weak screen] in if let screen { self?.onOpen(screen) } }
             view.onRightClick = { [weak self] event, view in self?.onMenu(event, view) }
+            if let pill = geometry.restingPill {
+                let shape = NSView(frame: pill.offsetBy(dx: -geometry.hoverArea.minX, dy: -geometry.hoverArea.minY))
+                shape.wantsLayer = true
+                shape.layer?.backgroundColor = NSColor.black.cgColor
+                shape.layer?.cornerRadius = pill.height / 2
+                shape.isHidden = isCovered
+                view.addSubview(shape)
+                pills.append(shape)
+            }
             window.contentView = view
             window.orderFrontRegardless()
             windows.append(window)

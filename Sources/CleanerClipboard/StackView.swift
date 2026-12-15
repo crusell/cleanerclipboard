@@ -3,6 +3,7 @@ import ClipCore
 import ClipStore
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Stack tab: the order switch, start or end, and the rows in copy order with their turn. One per opening.
 @Observable
@@ -171,19 +172,14 @@ struct StackView: View {
                                         Capsule().fill(Color.lime).frame(height: 2).padding(.horizontal, 10)
                                     }
                                 }
-                                .opacity(model.dragging == index ? 0.4 : 1)
+                                .opacity(model.dragging == index && model.dropTarget != nil ? 0.4 : 1)
                                 .id(index)
                                 .onTapGesture { model.selection = index }
                                 .onDrag {
                                     model.dragging = index
-                                    let provider = NSItemProvider()
-                                    provider.registerDataRepresentation(forTypeIdentifier: StackRowDrop.type, visibility: .ownProcess) { done in
-                                        done(Data(), nil)
-                                        return nil
-                                    }
-                                    return provider
+                                    return NSItemProvider(object: StackRowDrop.marker as NSString)
                                 }
-                                .onDrop(of: [StackRowDrop.type], delegate: StackRowDrop(model: model, index: index))
+                                .onDrop(of: [.plainText], delegate: StackRowDrop(model: model, index: index))
                         }
                     }
                 }
@@ -220,11 +216,15 @@ struct StackView: View {
     }
 }
 
-/// A row dropped on another row takes its place.
+/// A row dropped on another row takes its place. The drag carries plain text: a type of our own would need
+/// declaring in Info.plist, and undeclared it is never accepted. Text dragged in from elsewhere is refused,
+/// since only a drag from this list sets `dragging`.
 struct StackRowDrop: DropDelegate {
-    static let type = "org.cleanerclipboard.stack-row"
+    static let marker = "CleanerClipboard stack row"
     let model: StackModel
     let index: Int
+
+    func validateDrop(info: DropInfo) -> Bool { model.dragging != nil }
 
     func dropEntered(info: DropInfo) { model.dropTarget = index }
 

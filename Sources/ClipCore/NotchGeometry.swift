@@ -29,8 +29,9 @@ public struct NotchGeometry: Equatable, Sendable {
     public static let pillInset: CGFloat = 5
     /// How far below the top edge the panel hangs on a screen without a notch.
     public static let panelDrop: CGFloat = 8
-    /// The strip at the top centre that opens the panel on a screen without a notch.
-    public static let hoverStripSize = CGSize(width: 120, height: 2)
+    /// The small pill always shown at the top centre of a screen without a notch, in the menu bar. It sits
+    /// inside the copied pill, so that covers it.
+    public static let restingPillSize = CGSize(width: 72, height: 18)
 
     public let screen: CGRect
     /// The camera housing; nil on a screen without a notch (external, older, or rotated).
@@ -51,9 +52,15 @@ public struct NotchGeometry: Equatable, Sendable {
 
     public var hasNotch: Bool { notch != nil }
 
-    /// Where the hover sensor sits: the notch itself, or the strip at the top centre.
+    /// Where the hover sensor sits: the notch itself, or the resting pill and the gap above it, so the pointer
+    /// pushed against the top edge still finds it.
     public var hoverArea: CGRect {
-        notch ?? centred(Self.hoverStripSize, top: 0)
+        notch ?? centred(CGSize(width: Self.restingPillSize.width, height: Self.pillInset + Self.restingPillSize.height), top: 0)
+    }
+
+    /// The resting pill; nil under a notch, which stands in for it.
+    public var restingPill: CGRect? {
+        notch == nil ? centred(Self.restingPillSize, top: Self.pillInset) : nil
     }
 
     /// The black shape shown for a moment after a copy.

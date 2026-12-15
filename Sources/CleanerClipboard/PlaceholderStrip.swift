@@ -186,6 +186,7 @@ final class PlaceholderController {
     private var model: PlaceholderModel?
     private var monitors: [Any] = []
     var onPaste: (PlaceholderText, NSScreen?) -> Void = { _, _ in }
+    var onClose: () -> Void = {}
 
     var isOpen: Bool { panel != nil }
 
@@ -233,5 +234,6 @@ final class PlaceholderController {
         model?.stop()
         model = nil
         panel.orderOut(nil)
+        onClose()
     }
 }
