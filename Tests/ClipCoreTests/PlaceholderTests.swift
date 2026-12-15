@@ -95,4 +95,13 @@ private struct SplitMix: RandomNumberGenerator {
         let none = PlaceholderText(answer: "1. One.\n\n2. Two.", request: PlaceholderRequest(headline: false, paragraphs: 2))
         #expect(none.paragraphs == ["One.", "Two."])
     }
+
+    /// The model often writes Title Case despite being asked not to.
+    @Test func titleCaseBecomesSentenceCase() {
+        let answer = "The Quiet Joy Of Morning Tea in the UK\n\nThe Kettle Sings Softly. Steam Rises From The Cup, And I Wait!\n\nPeople in London drink a lot of tea. Most of them take milk."
+        let text = PlaceholderText(answer: answer, request: PlaceholderRequest(paragraphs: 2))
+        #expect(text.headline == "The quiet joy of morning tea in the UK")
+        #expect(text.paragraphs == ["The kettle sings softly. Steam rises from the cup, and I wait!",
+                                    "People in London drink a lot of tea. Most of them take milk."])
+    }
 }

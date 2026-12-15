@@ -221,6 +221,32 @@ extension PlaceholderText {
             headline = String(blocks.removeFirst().split(separator: "\n").first ?? "")
             while headline?.last == "." { headline?.removeLast() }
         }
-        self.init(headline: headline, paragraphs: Array(blocks.prefix(request.paragraphs)))
+        self.init(headline: headline.map(Self.sentenceCase), paragraphs: blocks.prefix(request.paragraphs).map(Self.sentenceCase))
+    }
+
+    /// Title Case made sentence case, as the model often capitalises every word despite being asked not to.
+    /// Left alone unless most longer words inside sentences are capitalised, so names in ordinary prose stay.
+    /// Acronyms and "I" are kept; a name in Title Case text is lowered with the rest.
+    static func sentenceCase(_ text: String) -> String {
+        var words = text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        var starts = Set<Int>()
+        var atStart = true
+        for (i, word) in words.enumerated() {
+            if atStart, word.contains(where: \.isLetter) { starts.insert(i); atStart = false }
+            if let last = word.last(where: { !"\"')”’".contains($0) }), ".!?".contains(last) { atStart = true }
+        }
+        func isAcronym(_ word: String) -> Bool {
+            let letters = word.filter(\.isLetter)
+            return letters.count >= 2 && letters.allSatisfy(\.isUppercase)
+        }
+        let inner = words.indices.filter { !starts.contains($0) && words[$0].filter(\.isLetter).count >= 4 && !isAcronym(words[$0]) }
+        let capitalised = inner.filter { words[$0].first(where: \.isLetter)?.isUppercase == true }
+        guard capitalised.count >= 2, capitalised.count * 2 > inner.count else { return text }
+        for i in words.indices where !starts.contains(i) && !isAcronym(words[i]) {
+            let letters = words[i].filter(\.isLetter)
+            if letters == "I" || words[i].hasPrefix("I'") || words[i].hasPrefix("I’") { continue }
+            words[i] = words[i].lowercased()
+        }
+        return words.joined(separator: " ")
     }
 }
