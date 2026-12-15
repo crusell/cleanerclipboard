@@ -104,4 +104,12 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(text.paragraphs == ["The kettle sings softly. Steam rises from the cup, and I wait!",
                                     "People in London drink a lot of tea. Most of them take milk."])
     }
+
+    /// The model sometimes starts the headline, or a sentence, in lower case.
+    @Test func startsWithACapital() {
+        let answer = "morning tea in the garden\n\nthe kettle sings. steam rises from the cup."
+        let text = PlaceholderText(answer: answer, request: PlaceholderRequest(paragraphs: 1))
+        #expect(text.headline == "Morning tea in the garden")
+        #expect(text.paragraphs == ["The kettle sings. Steam rises from the cup."])
+    }
 }

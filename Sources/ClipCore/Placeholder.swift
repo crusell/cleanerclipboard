@@ -224,7 +224,7 @@ extension PlaceholderText {
         self.init(headline: headline.map(Self.sentenceCase), paragraphs: blocks.prefix(request.paragraphs).map(Self.sentenceCase))
     }
 
-    /// Title Case made sentence case, as the model often capitalises every word despite being asked not to.
+    /// Sentence starts capitalised, and Title Case made sentence case, as the model often capitalises every word despite being asked not to.
     /// Left alone unless most longer words inside sentences are capitalised, so names in ordinary prose stay.
     /// Acronyms and "I" are kept; a name in Title Case text is lowered with the rest.
     static func sentenceCase(_ text: String) -> String {
@@ -239,9 +239,15 @@ extension PlaceholderText {
             let letters = word.filter(\.isLetter)
             return letters.count >= 2 && letters.allSatisfy(\.isUppercase)
         }
+        // Every sentence starts with a capital, whatever the model wrote.
+        for i in starts {
+            if let first = words[i].firstIndex(where: \.isLetter) {
+                words[i].replaceSubrange(first...first, with: words[i][first].uppercased())
+            }
+        }
         let inner = words.indices.filter { !starts.contains($0) && words[$0].filter(\.isLetter).count >= 4 && !isAcronym(words[$0]) }
         let capitalised = inner.filter { words[$0].first(where: \.isLetter)?.isUppercase == true }
-        guard capitalised.count >= 2, capitalised.count * 2 > inner.count else { return text }
+        guard capitalised.count >= 2, capitalised.count * 2 > inner.count else { return words.joined(separator: " ") }
         for i in words.indices where !starts.contains(i) && !isAcronym(words[i]) {
             let letters = words[i].filter(\.isLetter)
             if letters == "I" || words[i].hasPrefix("I'") || words[i].hasPrefix("I’") { continue }
